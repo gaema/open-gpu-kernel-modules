@@ -1,0 +1,252 @@
+/*
+ * nv-lever-m-recover.c — AORUS Lever M-recover scaffolding
+ *  (Phase 4 / Lever M-recover, 2026-05-06)
+ *
+ * In-driver recovery state machine for two failure paths:
+ *
+ *   1. Boot-time WPR2-stuck (cold-cold-boot WPR2 persists across power
+ *      cycle, blocking GSP boot). Detected at probe time via direct
+ *      MMIO read of NV_HUBMMU0_PRI_BASE + NV_HUBMMU_PRI_MMU_WPR2_ADDR_HI
+ *      (BAR0 offset 0x88a828 on Blackwell GB100/GB202). Triggers
+ *      pci_reset_bus() on the upstream Thunderbolt switch downstream
+ *      port (0000:03:00.0 on this hardware), then EPROBE_DEFER for
+ *      kernel re-probe.
+ *
+ *   2. Runtime AER errors (PCIe link drop / link errors). Detected via
+ *      the pci_error_handlers callback machinery already scaffolded in
+ *      Lever M-base (patch 0007). error_detected returns NEED_RESET;
+ *      kernel does the bus reset; slot_reset/resume callbacks run our
+ *      re-init logic.
+ *
+ * THIS COMMIT (1 of 3) is scaffolding only — per-pdev struct, module
+ * params, sysfs counters, workqueue plumbing. The work handler is a
+ * no-op stub. error_detected still returns DISCONNECT (Lever M-base
+ * behaviour). Probe path is unmodified.
+ *
+ * Empirical justification:
+ *   archive/boot-recovery-fail-2026-05-06-125648/ — the L4 helper
+ *   (Lever R Tier 1 v3) is structurally race-prone with userspace
+ *   bind-retriers (nvidia-persistenced opens /dev/nvidia0 every ~10s,
+ *   each open triggers _kgspBootGspRm against unsettled GSP state).
+ *   Single-arbiter recovery is only achievable in the driver itself.
+ *
+ * Sovereign layer:
+ *   L1 — this is THE destination. Retires aorus-egpu-wpr2-recovery
+ *   (L4 helper) per docs/service-retirement-roadmap.md upon n>=10
+ *   PROVEN cold-cold-boot reproductions through this in-driver path.
+ *
+ * Tier 2 features (kobject_uevent state emission, more granular
+ * counters) layered on top after PROVEN.
+ *
+ * See docs/lever-M-recover-design.md for full design.
+ */
+
+#include "nv-lever-m-recover.h"
+#include "nv-linux.h"
+#include "nv-pci-types.h"
+
+#include <linux/module.h>
+#include <linux/workqueue.h>
+#include <linux/atomic.h>
+#include <linux/jiffies.h>
+#include <linux/sysfs.h>
+#include <linux/slab.h>
+#include <linux/device.h>
+
+/* Module parameters — kill switch + tunables. Default-on so the lever
+ * is engaged by default once landed; revert path is to set
+ * NVreg_TbEgpuLeverMRecoverEnable=0 at module load.
+ *
+ * In Commit 1 (scaffolding) Enable=1 has no behavioural effect since
+ * the work handler is a no-op stub. The flag becomes load-bearing in
+ * Commit 2 (probe-time WPR2 detection) and Commit 3 (AER path).
+ */
+unsigned int NVreg_TbEgpuLeverMRecoverEnable = 1;
+module_param(NVreg_TbEgpuLeverMRecoverEnable, uint, 0644);
+MODULE_PARM_DESC(NVreg_TbEgpuLeverMRecoverEnable,
+    "AORUS Lever M-recover: enable in-driver recovery (1=on default, 0=fall back to Lever M-base DISCONNECT behaviour)");
+
+unsigned int NVreg_TbEgpuLeverMMaxAttempts = 3;
+module_param(NVreg_TbEgpuLeverMMaxAttempts, uint, 0644);
+MODULE_PARM_DESC(NVreg_TbEgpuLeverMMaxAttempts,
+    "AORUS Lever M-recover: max bus-reset attempts before surrendering (default 3)");
+
+unsigned int NVreg_TbEgpuLeverMResetSettleMs = 500;
+module_param(NVreg_TbEgpuLeverMResetSettleMs, uint, 0644);
+MODULE_PARM_DESC(NVreg_TbEgpuLeverMResetSettleMs,
+    "AORUS Lever M-recover: settle delay (ms) after bus reset before re-checking (default 500)");
+
+/* No-op work handler stub — Commit 2 fills in the actual recovery
+ * sequence. For Commit 1 we just log that the workqueue plumbing fired,
+ * increment the counter, and return. Useful for sanity-checking the
+ * scaffolding in isolation. */
+static void tb_egpu_lever_m_reset_work_handler(struct work_struct *work)
+{
+    struct tb_egpu_lever_m_recover *lm =
+        container_of(work, struct tb_egpu_lever_m_recover, reset_work);
+
+    atomic_inc(&lm->fire_count);
+    lm->last_fire_jiffies = jiffies;
+
+    nv_printf(NV_DBG_INFO,
+        "AORUS Lever M-recover: reset_work fired (Commit 1 scaffolding stub; "
+        "no actual recovery action yet — Commits 2+3 deliver the real work). "
+        "fire_count=%d\n",
+        atomic_read(&lm->fire_count));
+
+    atomic_set(&lm->in_progress, 0);
+}
+
+/* sysfs counter exposure — per-device, read-only.
+ *
+ * Userspace can read:
+ *   /sys/bus/pci/devices/0000:04:00.0/tb_egpu_lever_m_fires
+ *   /sys/bus/pci/devices/0000:04:00.0/tb_egpu_lever_m_successes
+ *   /sys/bus/pci/devices/0000:04:00.0/tb_egpu_lever_m_surrenders
+ *   /sys/bus/pci/devices/0000:04:00.0/tb_egpu_lever_m_last_fire_jiffies
+ *
+ * Pattern reused from Lever Q-watchdog patch 0015. Persists for the
+ * device's driver-bound lifetime; reset by module reload or device
+ * remove.
+ */
+static ssize_t tb_egpu_lever_m_fires_show(struct device *dev,
+                                         struct device_attribute *attr,
+                                         char *buf)
+{
+    struct pci_dev *pdev = to_pci_dev(dev);
+    nv_linux_state_t *nvl = pci_get_drvdata(pdev);
+    if (!nvl || !nvl->lever_m)
+        return scnprintf(buf, PAGE_SIZE, "0\n");
+    return scnprintf(buf, PAGE_SIZE, "%d\n", atomic_read(&nvl->lever_m->fire_count));
+}
+
+static ssize_t tb_egpu_lever_m_successes_show(struct device *dev,
+                                             struct device_attribute *attr,
+                                             char *buf)
+{
+    struct pci_dev *pdev = to_pci_dev(dev);
+    nv_linux_state_t *nvl = pci_get_drvdata(pdev);
+    if (!nvl || !nvl->lever_m)
+        return scnprintf(buf, PAGE_SIZE, "0\n");
+    return scnprintf(buf, PAGE_SIZE, "%d\n", atomic_read(&nvl->lever_m->success_count));
+}
+
+static ssize_t tb_egpu_lever_m_surrenders_show(struct device *dev,
+                                              struct device_attribute *attr,
+                                              char *buf)
+{
+    struct pci_dev *pdev = to_pci_dev(dev);
+    nv_linux_state_t *nvl = pci_get_drvdata(pdev);
+    if (!nvl || !nvl->lever_m)
+        return scnprintf(buf, PAGE_SIZE, "0\n");
+    return scnprintf(buf, PAGE_SIZE, "%d\n", atomic_read(&nvl->lever_m->surrender_count));
+}
+
+static ssize_t tb_egpu_lever_m_last_fire_jiffies_show(struct device *dev,
+                                                     struct device_attribute *attr,
+                                                     char *buf)
+{
+    struct pci_dev *pdev = to_pci_dev(dev);
+    nv_linux_state_t *nvl = pci_get_drvdata(pdev);
+    if (!nvl || !nvl->lever_m)
+        return scnprintf(buf, PAGE_SIZE, "0\n");
+    return scnprintf(buf, PAGE_SIZE, "%lu\n", nvl->lever_m->last_fire_jiffies);
+}
+
+static DEVICE_ATTR(tb_egpu_lever_m_fires, 0444,
+                   tb_egpu_lever_m_fires_show, NULL);
+static DEVICE_ATTR(tb_egpu_lever_m_successes, 0444,
+                   tb_egpu_lever_m_successes_show, NULL);
+static DEVICE_ATTR(tb_egpu_lever_m_surrenders, 0444,
+                   tb_egpu_lever_m_surrenders_show, NULL);
+static DEVICE_ATTR(tb_egpu_lever_m_last_fire_jiffies, 0444,
+                   tb_egpu_lever_m_last_fire_jiffies_show, NULL);
+
+int tb_egpu_lever_m_recover_init(nv_linux_state_t *nvl)
+{
+    struct tb_egpu_lever_m_recover *lm;
+    nv_state_t *nv = NV_STATE_PTR(nvl);
+
+    if (!NVreg_TbEgpuLeverMRecoverEnable)
+    {
+        NV_DEV_PRINTF(NV_DBG_INFO, nv,
+            "AORUS Lever M-recover: disabled at module load "
+            "(NVreg_TbEgpuLeverMRecoverEnable=0); state not allocated\n");
+        nvl->lever_m = NULL;
+        return 0;
+    }
+
+    lm = kzalloc(sizeof(*lm), GFP_KERNEL);
+    if (!lm)
+    {
+        NV_DEV_PRINTF(NV_DBG_ERRORS, nv,
+            "AORUS Lever M-recover: kzalloc failed; "
+            "continuing without in-driver recovery\n");
+        return -ENOMEM;
+    }
+
+    INIT_WORK(&lm->reset_work, tb_egpu_lever_m_reset_work_handler);
+    atomic_set(&lm->in_progress, 0);
+    atomic_set(&lm->fire_count, 0);
+    atomic_set(&lm->success_count, 0);
+    atomic_set(&lm->surrender_count, 0);
+    lm->last_fire_jiffies = 0;
+    lm->attempt_count     = 0;
+
+    nvl->lever_m = lm;
+
+    /* Register sysfs counters. Failure is non-fatal — recovery still
+     * works (when implemented in commits 2+3), just without userspace-
+     * visible cumulative counters. */
+    if (nvl->pci_dev)
+    {
+        if (device_create_file(&nvl->pci_dev->dev, &dev_attr_tb_egpu_lever_m_fires) != 0)
+            NV_DEV_PRINTF(NV_DBG_INFO, nv,
+                "AORUS Lever M-recover: device_create_file(fires) failed\n");
+        if (device_create_file(&nvl->pci_dev->dev, &dev_attr_tb_egpu_lever_m_successes) != 0)
+            NV_DEV_PRINTF(NV_DBG_INFO, nv,
+                "AORUS Lever M-recover: device_create_file(successes) failed\n");
+        if (device_create_file(&nvl->pci_dev->dev, &dev_attr_tb_egpu_lever_m_surrenders) != 0)
+            NV_DEV_PRINTF(NV_DBG_INFO, nv,
+                "AORUS Lever M-recover: device_create_file(surrenders) failed\n");
+        if (device_create_file(&nvl->pci_dev->dev, &dev_attr_tb_egpu_lever_m_last_fire_jiffies) != 0)
+            NV_DEV_PRINTF(NV_DBG_INFO, nv,
+                "AORUS Lever M-recover: device_create_file(last_fire_jiffies) failed\n");
+    }
+
+    NV_DEV_PRINTF(NV_DBG_INFO, nv,
+        "AORUS Lever M-recover: scaffolding initialised "
+        "(MaxAttempts=%u, SettleMs=%u; work handler is no-op stub in Commit 1)\n",
+        NVreg_TbEgpuLeverMMaxAttempts, NVreg_TbEgpuLeverMResetSettleMs);
+
+    return 0;
+}
+
+void tb_egpu_lever_m_recover_stop(nv_linux_state_t *nvl)
+{
+    struct tb_egpu_lever_m_recover *lm;
+
+    if (!nvl)
+        return;
+
+    /* Remove sysfs entries before tearing down state, mirroring qwd
+     * pattern. */
+    if (nvl->pci_dev)
+    {
+        device_remove_file(&nvl->pci_dev->dev, &dev_attr_tb_egpu_lever_m_fires);
+        device_remove_file(&nvl->pci_dev->dev, &dev_attr_tb_egpu_lever_m_successes);
+        device_remove_file(&nvl->pci_dev->dev, &dev_attr_tb_egpu_lever_m_surrenders);
+        device_remove_file(&nvl->pci_dev->dev, &dev_attr_tb_egpu_lever_m_last_fire_jiffies);
+    }
+
+    lm = nvl->lever_m;
+    if (!lm)
+        return;
+
+    /* Flush any pending work item. cancel_work_sync waits for the
+     * handler to return; safe even if no work was queued. */
+    cancel_work_sync(&lm->reset_work);
+
+    kfree(lm);
+    nvl->lever_m = NULL;
+}

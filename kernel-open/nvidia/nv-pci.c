@@ -27,7 +27,8 @@
 #include "nv-msi.h"
 #include "nv-hypervisor.h"
 #include "nv-reg.h"
-#include "nv-qwatchdog.h"  /* AORUS Lever Q-watchdog (Phase 1c B4, 2026-05-05) */
+#include "nv-qwatchdog.h"          /* AORUS Lever Q-watchdog (Phase 1c B4, 2026-05-05) */
+#include "nv-lever-m-recover.h"   /* AORUS Lever M-recover (Phase 4, 2026-05-06) */
 
 #if defined(NV_VGPU_KVM_BUILD)
 #include "nv-vgpu-vfio-interface.h"
@@ -2203,6 +2204,13 @@ nv_pci_probe
      * watchdog, falling back to the existing Q-active wrapper. */
     (void)tb_egpu_qwatchdog_init(nvl);
 
+    /* AORUS Lever M-recover (Phase 4, 2026-05-06): allocate per-pdev
+     * state for in-driver recovery. Commit 1 scaffolding only —
+     * struct + workqueue + sysfs counters. Behaviour change comes in
+     * commits 2 (probe-time WPR2 detection) and 3 (AER callback path).
+     * Failure non-fatal; driver continues without recovery state. */
+    (void)tb_egpu_lever_m_recover_init(nvl);
+
     nv_kmem_cache_free_stack(sp);
 
     return 0;
@@ -2282,6 +2290,11 @@ static void nv_pci_remove_helper(struct pci_dev *pci_dev, bool block_if_gpu_in_u
      * observes kthread_should_stop(), bounded by
      * NVreg_TbEgpuWatchdogIntervalMs (clamped max 60s). */
     tb_egpu_qwatchdog_stop(nvl);
+
+    /* AORUS Lever M-recover (Phase 4, 2026-05-06): tear down recovery
+     * state. cancel_work_sync inside drains any pending recovery work
+     * before nvl is freed. */
+    tb_egpu_lever_m_recover_stop(nvl);
 
 #if NV_IS_EXPORT_SYMBOL_GPL_iommu_dev_disable_feature
 #if defined(CONFIG_IOMMU_SVA) && \

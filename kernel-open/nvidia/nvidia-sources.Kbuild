@@ -12,6 +12,7 @@ NVIDIA_SOURCES += nvidia/nv-ipc-soc.c
 NVIDIA_SOURCES += nvidia/nv.c
 NVIDIA_SOURCES += nvidia/nv-pci.c
 NVIDIA_SOURCES += nvidia/nv-qwatchdog.c
+NVIDIA_SOURCES += nvidia/nv-lever-m-recover.c
 NVIDIA_SOURCES += nvidia/nv-dmabuf.c
 NVIDIA_SOURCES += nvidia/nv-nano-timer.c
 NVIDIA_SOURCES += nvidia/nv-acpi.c

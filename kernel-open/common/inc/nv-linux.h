@@ -1441,6 +1441,13 @@ typedef struct nv_linux_state_s {
      * heartbeat kthread state. Forward-declared opaque pointer to
      * avoid pulling nv-qwatchdog.h into common headers. */
     struct tb_egpu_qwatchdog *qwd;
+
+    /* AORUS Lever M-recover (Phase 4, 2026-05-06): per-device in-driver
+     * recovery state — workqueue + sysfs counters + retry budget.
+     * Forward-declared opaque pointer; full struct in
+     * nv-lever-m-recover.h. NULL if NVreg_TbEgpuLeverMRecoverEnable=0
+     * at module load (kill switch). */
+    struct tb_egpu_lever_m_recover *lever_m;
 } nv_linux_state_t;
 
 extern nv_linux_state_t *nv_linux_devices;
