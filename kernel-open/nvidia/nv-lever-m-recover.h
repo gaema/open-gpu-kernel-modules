@@ -89,4 +89,29 @@ void tb_egpu_lever_m_recover_stop(nv_linux_state_t *nvl);
 bool tb_egpu_lever_m_check_wpr2_at_probe(nv_linux_state_t *nvl,
                                         u64 bar0_phys_addr);
 
+/* Diagnostic telemetry for Commit 3 design (2026-05-06).
+ *
+ * Reads NV_PMC_BOOT_0 (bus-alive sanity, BAR0+0) and
+ * NV_HUBMMU_PRI_MMU_WPR2_ADDR_HI (BAR0+0x88a828) at multiple driver
+ * lifecycle points; logs each at NV_DBG_ERRORS so the timeline is
+ * visible at default verbosity. Also logs upstream bridge BDF (Commit 3
+ * reset target candidate). This is instrumentation-only — no behaviour
+ * change, no recovery action.
+ *
+ * Goal: after one reboot with this diagnostic, dmesg `[DIAG]` markers
+ * conclusively answer "where in the lifecycle should Commit 3 hook the
+ * trigger?" — by showing timeline of WPR2 register state across:
+ *   - nv_pci_probe entry (post pci_enable_device)
+ *   - nv_pci_probe end (post BAR0 mapping; current Commit 2 site)
+ *   - nv_start_device entry (open path)
+ *   - nv_start_device just before rm_init_adapter
+ *
+ * Caller passes `site` as a short string label (e.g. "probe-entry").
+ * The helper handles bar0_phys_addr=0 / nvl=NULL gracefully.
+ *
+ * After Commit 3 design is finalised, this diagnostic is removed; or
+ * alternatively kept as a NVreg_TbEgpuLeverMDiagEnable opt-in.
+ */
+void tb_egpu_lever_m_diag_dump(nv_linux_state_t *nvl, const char *site);
+
 #endif /* _NV_LEVER_M_RECOVER_H_ */

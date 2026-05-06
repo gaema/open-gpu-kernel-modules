@@ -1935,6 +1935,11 @@ nv_pci_probe
     (void)tb_egpu_lever_m_check_wpr2_at_probe(nvl,
         nv->bars[NV_GPU_BAR_INDEX_REGS].cpu_address);
 
+    /* AORUS Lever M-recover diagnostic (2026-05-06): visible-at-default-
+     * verbosity probe-end snapshot of PMC_BOOT_0 + WPR2_ADDR_HI for
+     * Commit 3 design. Removed once diagnostic complete. */
+    tb_egpu_lever_m_diag_dump(nvl, "probe-end");
+
     nv->pci_info.vendor_id = pci_dev->vendor;
     nv->pci_info.device_id = pci_dev->device;
     nv->subsystem_id       = pci_dev->subsystem_device;

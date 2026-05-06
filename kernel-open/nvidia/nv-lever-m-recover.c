@@ -172,6 +172,89 @@ static DEVICE_ATTR(tb_egpu_lever_m_surrenders, 0444,
 static DEVICE_ATTR(tb_egpu_lever_m_last_fire_jiffies, 0444,
                    tb_egpu_lever_m_last_fire_jiffies_show, NULL);
 
+/* Diagnostic telemetry helper (2026-05-06).
+ *
+ * Reads PMC_BOOT_0 (bus-alive sanity) and WPR2_ADDR_HI (stuck check) via
+ * temporary ioremap, logs both at NV_DBG_ERRORS along with upstream
+ * bridge BDF. Called from 4 lifecycle points to build a timeline that
+ * conclusively determines where Commit 3 should hook its trigger.
+ *
+ * After Commit 3 design is finalised, this diagnostic is removed or
+ * gated behind a kill switch. For now it's always-on — no perf concern,
+ * runs ~4 times per boot + once per persistenced retry.
+ */
+void tb_egpu_lever_m_diag_dump(nv_linux_state_t *nvl, const char *site)
+{
+    nv_state_t   *nv;
+    struct pci_dev *pdev;
+    struct pci_dev *parent;
+    void __iomem *map_pmc;
+    void __iomem *map_wpr2;
+    u64           bar0_phys;
+    u64           wpr2_page_aligned;
+    u32           wpr2_page_offset;
+    u32           pmc_boot_0 = 0xdeadbeefu;
+    u32           wpr2_raw   = 0xdeadbeefu;
+    bool          pmc_ok = false, wpr2_ok = false;
+
+    if (!nvl)
+    {
+        nv_printf(NV_DBG_ERRORS,
+            "AORUS Lever M-recover [DIAG]: site=%s nvl=NULL — cannot read\n",
+            site);
+        return;
+    }
+
+    nv   = NV_STATE_PTR(nvl);
+    pdev = nvl->pci_dev;
+    bar0_phys = nv->bars[NV_GPU_BAR_INDEX_REGS].cpu_address;
+
+    if (bar0_phys == 0)
+    {
+        NV_DEV_PRINTF(NV_DBG_ERRORS, nv,
+            "AORUS Lever M-recover [DIAG]: site=%s bar0_phys=0 — BAR not yet captured; skipping\n",
+            site);
+        return;
+    }
+
+    /* Read PMC_BOOT_0 at offset 0 — bus-alive canary. */
+    map_pmc = ioremap(bar0_phys, PAGE_SIZE);
+    if (map_pmc)
+    {
+        pmc_boot_0 = ioread32(map_pmc);
+        iounmap(map_pmc);
+        pmc_ok = true;
+    }
+
+    /* Read WPR2_ADDR_HI at offset 0x88a828. */
+    wpr2_page_aligned = (bar0_phys + TB_EGPU_LEVER_M_WPR2_REG_OFFSET) & PAGE_MASK;
+    wpr2_page_offset  = (bar0_phys + TB_EGPU_LEVER_M_WPR2_REG_OFFSET) & ~PAGE_MASK;
+    map_wpr2 = ioremap(wpr2_page_aligned, PAGE_SIZE);
+    if (map_wpr2)
+    {
+        wpr2_raw = ioread32(map_wpr2 + wpr2_page_offset);
+        iounmap(map_wpr2);
+        wpr2_ok = true;
+    }
+
+    /* Parent bridge — Commit 3's pci_reset_bus() target candidate. */
+    parent = pdev ? pci_upstream_bridge(pdev) : NULL;
+
+    NV_DEV_PRINTF(NV_DBG_ERRORS, nv,
+        "AORUS Lever M-recover [DIAG]: site=%-18s bar0=0x%llx "
+        "PMC_BOOT_0=%s%08x WPR2_ADDR_HI=%s%08x WPR2_VAL=0x%08x WPR2_up=%s "
+        "parent_bridge=%s\n",
+        site,
+        (unsigned long long)bar0_phys,
+        pmc_ok ? "0x" : "MAPFAIL:",
+        pmc_boot_0,
+        wpr2_ok ? "0x" : "MAPFAIL:",
+        wpr2_raw,
+        wpr2_raw & TB_EGPU_LEVER_M_WPR2_VAL_MASK,
+        ((wpr2_raw & TB_EGPU_LEVER_M_WPR2_VAL_MASK) != 0) ? "YES" : "no",
+        parent ? pci_name(parent) : "NULL");
+}
+
 /* Commit 2: probe-time WPR2-stuck detection.
  *
  * Reads the GSP MMU WPR2 status register via a temporary ioremap of a

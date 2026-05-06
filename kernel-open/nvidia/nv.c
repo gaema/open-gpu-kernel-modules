@@ -36,6 +36,7 @@
 #include "nv-reg.h"
 #include "nv-msi.h"
 #include "nv-pci-table.h"
+#include "nv-lever-m-recover.h"  /* AORUS Lever M-recover diag (2026-05-06) */
 #include "nv-chardev-numbers.h"
 
 #if defined(NV_UVM_ENABLE)
@@ -1386,6 +1387,12 @@ int nv_start_device(nv_state_t *nv, nvidia_stack_t *sp)
     NvBool remove_numa_memory_kthread_init = NV_FALSE;
     NvBool power_ref = NV_FALSE;
 
+    /* AORUS Lever M-recover diagnostic (2026-05-06): nv_start_device
+     * entry — typically fires when /dev/nvidia0 is opened (e.g.
+     * persistenced, ollama). Captures WPR2/PMC state at the start of
+     * the open path, before any RM init has touched it this session. */
+    tb_egpu_lever_m_diag_dump(nvl, "startdev-entry");
+
     rc = nv_get_rsync_info();
     if (rc != 0)
     {
@@ -1522,14 +1529,29 @@ int nv_start_device(nv_state_t *nv, nvidia_stack_t *sp)
         }
     }
 
+    /* AORUS Lever M-recover diagnostic (2026-05-06): immediately
+     * before rm_init_adapter — this is where _kgspBootGspRm will be
+     * called and where the kernel's own kgspIsWpr2Up_HAL reads the
+     * WPR2 register. Compare this site's reading with probe-end to
+     * see if WPR2 transitions during the driver lifecycle. */
+    tb_egpu_lever_m_diag_dump(nvl, "pre-rmInit");
+
     if (!rm_init_adapter(sp, nv))
     {
+        /* AORUS Lever M-recover diagnostic: post-rmInit FAILURE path —
+         * captures WPR2/PMC state immediately after rm_init_adapter
+         * returned failure. If WPR2 transitioned from clear (pre) to
+         * non-zero (post-fail), GSP firmware is what sets the register
+         * during its boot attempt. */
+        tb_egpu_lever_m_diag_dump(nvl, "post-rmInit-FAIL");
         NV_DEV_PRINTF(NV_DBG_ERRORS, nv,
                       "rm_init_adapter failed, device minor number %d\n",
                       nvl->minor_num);
         rc = -EIO;
         goto failed_release_irq;
     }
+    /* AORUS Lever M-recover diagnostic: post-rmInit SUCCESS path. */
+    tb_egpu_lever_m_diag_dump(nvl, "post-rmInit-OK");
 
     /* Generate and cache the UUID for future callers */
     (void)rm_get_gpu_uuid_raw(sp, nv);
