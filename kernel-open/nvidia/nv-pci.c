@@ -1918,6 +1918,23 @@ nv_pci_probe
     nvl->pci_dev           = pci_dev;
     nvl->dma_dev.dev       = nvl->dev;
 
+    /* AORUS Lever M-recover (Phase 4, 2026-05-06) Commit 2:
+     * Allocate per-pdev recovery state EARLY (was at end of probe in
+     * Commit 1) so it's available for the WPR2 check below. Failure
+     * is non-fatal — leaves nvl->lever_m=NULL; check short-circuits. */
+    (void)tb_egpu_lever_m_recover_init(nvl);
+
+    /* AORUS Lever M-recover Commit 2: probe-time WPR2-stuck detection.
+     *
+     * Reads GSP MMU WPR2 status register (BAR0 + 0x88a828). If non-zero,
+     * WPR2 is stuck from a previous boot cycle; GSP boot will fail when
+     * nv_start_device subsequently calls rm_init_adapter. THIS COMMIT
+     * IS DETECTION-ONLY — increments fire_count and logs a marker, but
+     * probe continues. Existing L4 helper handles recovery. Commit 3
+     * will add in-driver pci_reset_bus action to retire the L4 helper. */
+    (void)tb_egpu_lever_m_check_wpr2_at_probe(nvl,
+        nv->bars[NV_GPU_BAR_INDEX_REGS].cpu_address);
+
     nv->pci_info.vendor_id = pci_dev->vendor;
     nv->pci_info.device_id = pci_dev->device;
     nv->subsystem_id       = pci_dev->subsystem_device;
@@ -2204,12 +2221,10 @@ nv_pci_probe
      * watchdog, falling back to the existing Q-active wrapper. */
     (void)tb_egpu_qwatchdog_init(nvl);
 
-    /* AORUS Lever M-recover (Phase 4, 2026-05-06): allocate per-pdev
-     * state for in-driver recovery. Commit 1 scaffolding only —
-     * struct + workqueue + sysfs counters. Behaviour change comes in
-     * commits 2 (probe-time WPR2 detection) and 3 (AER callback path).
-     * Failure non-fatal; driver continues without recovery state. */
-    (void)tb_egpu_lever_m_recover_init(nvl);
+    /* AORUS Lever M-recover init was moved earlier in probe (line ~1920)
+     * in Commit 2 so the WPR2 check has lever_m available; no longer
+     * called here. Stop is still called at the corresponding teardown
+     * point in nv_pci_remove_helper. */
 
     nv_kmem_cache_free_stack(sp);
 

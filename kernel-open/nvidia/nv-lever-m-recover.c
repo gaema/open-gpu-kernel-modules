@@ -52,6 +52,16 @@
 #include <linux/sysfs.h>
 #include <linux/slab.h>
 #include <linux/device.h>
+#include <linux/io.h>      /* ioremap, ioread32, iounmap */
+#include <linux/types.h>
+
+/* WPR2 status register: NV_HUBMMU0_PRI_BASE + NV_HUBMMU_PRI_MMU_WPR2_ADDR_HI
+ * for Blackwell GB100/GB202 (per published headers
+ * src/common/inc/swref/published/blackwell/gb100/{hwproject.h,
+ * dev_hubmmu_base.h}). DRF field _VAL is bits [31:4]; non-zero means
+ * WPR2 is up. */
+#define TB_EGPU_LEVER_M_WPR2_REG_OFFSET   0x88a828u
+#define TB_EGPU_LEVER_M_WPR2_VAL_MASK     0xfffffff0u    /* bits 31:4 */
 
 /* Module parameters — kill switch + tunables. Default-on so the lever
  * is engaged by default once landed; revert path is to set
@@ -161,6 +171,84 @@ static DEVICE_ATTR(tb_egpu_lever_m_surrenders, 0444,
                    tb_egpu_lever_m_surrenders_show, NULL);
 static DEVICE_ATTR(tb_egpu_lever_m_last_fire_jiffies, 0444,
                    tb_egpu_lever_m_last_fire_jiffies_show, NULL);
+
+/* Commit 2: probe-time WPR2-stuck detection.
+ *
+ * Reads the GSP MMU WPR2 status register via a temporary ioremap of a
+ * single page covering the register offset. We can't use nv->regs->map
+ * because at this point in nv_pci_probe (before RM init), NVIDIA's RM
+ * code hasn't yet ioremapped BAR0. Our own ioremap is safe and
+ * exclusive — we map for the duration of the read, then iounmap.
+ *
+ * Detection-only in this commit. No recovery action; probe continues.
+ * Increments lever_m->fire_count to track real-world rate.
+ */
+bool tb_egpu_lever_m_check_wpr2_at_probe(nv_linux_state_t *nvl,
+                                        u64 bar0_phys_addr)
+{
+    nv_state_t  *nv;
+    void __iomem *tmp_map;
+    u64          page_aligned_phys;
+    u32          page_offset;
+    u32          wpr2_raw;
+    u32          wpr2_val;
+
+    if (!nvl)
+        return false;
+
+    if (!NVreg_TbEgpuLeverMRecoverEnable || !nvl->lever_m)
+    {
+        /* Lever disabled or per-pdev state not allocated; nothing to do. */
+        return false;
+    }
+
+    nv = NV_STATE_PTR(nvl);
+
+    /* Page-align the mapping. We only need to read 4 bytes at offset
+     * 0x88a828, but ioremap must operate on page boundaries. */
+    page_aligned_phys = (bar0_phys_addr + TB_EGPU_LEVER_M_WPR2_REG_OFFSET) & PAGE_MASK;
+    page_offset       = (bar0_phys_addr + TB_EGPU_LEVER_M_WPR2_REG_OFFSET) & ~PAGE_MASK;
+
+    tmp_map = ioremap(page_aligned_phys, PAGE_SIZE);
+    if (!tmp_map)
+    {
+        NV_DEV_PRINTF(NV_DBG_INFO, nv,
+            "AORUS Lever M-recover: WPR2 detection — ioremap failed at probe; "
+            "skipping check (probe continues normally)\n");
+        return false;
+    }
+
+    wpr2_raw = ioread32(tmp_map + page_offset);
+    iounmap(tmp_map);
+
+    wpr2_val = wpr2_raw & TB_EGPU_LEVER_M_WPR2_VAL_MASK;
+
+    if (wpr2_val == 0)
+    {
+        NV_DEV_PRINTF(NV_DBG_INFO, nv,
+            "AORUS Lever M-recover: WPR2 check at probe — clear (raw=0x%08x); "
+            "GSP boot should proceed normally\n", wpr2_raw);
+        return false;
+    }
+
+    /* WPR2 is up. Increment counter and log marker. Recovery action is
+     * deferred to Commit 3 — for now, probe continues; the existing
+     * failure path (rm_init_adapter fails on first nv_start_device,
+     * aorus-egpu-wpr2-recovery.service performs L4 recovery) is
+     * unchanged. */
+    atomic_inc(&nvl->lever_m->fire_count);
+    nvl->lever_m->last_fire_jiffies = jiffies;
+
+    NV_DEV_PRINTF(NV_DBG_ERRORS, nv,
+        "AORUS Lever M-recover: WPR2 DETECTED UP at probe (raw=0x%08x val=0x%08x). "
+        "Commit 2 detection only — recovery action pending Commit 3. "
+        "L4 helper (aorus-egpu-wpr2-recovery.service) will handle recovery via "
+        "the existing dmesg-pattern-detection path. fire_count=%d\n",
+        wpr2_raw, wpr2_val,
+        atomic_read(&nvl->lever_m->fire_count));
+
+    return true;
+}
 
 int tb_egpu_lever_m_recover_init(nv_linux_state_t *nvl)
 {

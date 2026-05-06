@@ -59,4 +59,34 @@ struct tb_egpu_lever_m_recover
 int  tb_egpu_lever_m_recover_init(nv_linux_state_t *nvl);
 void tb_egpu_lever_m_recover_stop(nv_linux_state_t *nvl);
 
+/* Probe-time WPR2-stuck detection (Commit 2 of patch 0016).
+ *
+ * Reads the GSP MMU WPR2 status register at BAR0 + 0x88a828
+ * (NV_HUBMMU0_PRI_BASE + NV_HUBMMU_PRI_MMU_WPR2_ADDR_HI on Blackwell
+ * GB100/GB202). If bits [31:4] are non-zero, WPR2 is stuck up from a
+ * previous boot cycle and GSP boot will fail (see H13 in
+ * docs/reliability-hypothesis-ledger.md).
+ *
+ * Detection-only in this commit — increments lever_m->fire_count and
+ * logs a marker. No recovery action; probe continues normally. The
+ * existing failure path (rm_init_adapter returns error in nv_start_device,
+ * L4 helper aorus-egpu-wpr2-recovery.service does the recovery) is
+ * unchanged. Provides real-world fire rate via sysfs counter.
+ *
+ * Commit 3 will replace the no-op recovery action with pci-level
+ * remove + rescan + reset, eliminating the userspace race per
+ * docs/lever-M-recover-design.md.
+ *
+ * Caller must pass the BAR0 physical address (from nv->bars[REGS]).
+ * Function does its own temporary ioremap+iounmap; safe to call any
+ * time after pci_enable_device has succeeded and the BAR address is
+ * known. Cheap (~1 register read).
+ *
+ * Returns: NV_TRUE if WPR2 detected up, NV_FALSE if clear or any other
+ *          error (e.g. ioremap failed). Either way, probe should
+ *          continue — return value is informational.
+ */
+bool tb_egpu_lever_m_check_wpr2_at_probe(nv_linux_state_t *nvl,
+                                        u64 bar0_phys_addr);
+
 #endif /* _NV_LEVER_M_RECOVER_H_ */
