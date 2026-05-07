@@ -240,19 +240,56 @@ void tb_egpu_lever_m_diag_dump(nv_linux_state_t *nvl, const char *site)
     /* Parent bridge — Commit 3's pci_reset_bus() target candidate. */
     parent = pdev ? pci_upstream_bridge(pdev) : NULL;
 
-    NV_DEV_PRINTF(NV_DBG_ERRORS, nv,
-        "AORUS Lever M-recover [DIAG]: site=%-18s bar0=0x%llx "
-        "PMC_BOOT_0=%s%08x WPR2_ADDR_HI=%s%08x WPR2_VAL=0x%08x WPR2_up=%s "
-        "parent_bridge=%s\n",
-        site,
-        (unsigned long long)bar0_phys,
-        pmc_ok ? "0x" : "MAPFAIL:",
-        pmc_boot_0,
-        wpr2_ok ? "0x" : "MAPFAIL:",
-        wpr2_raw,
-        wpr2_raw & TB_EGPU_LEVER_M_WPR2_VAL_MASK,
-        ((wpr2_raw & TB_EGPU_LEVER_M_WPR2_VAL_MASK) != 0) ? "YES" : "no",
-        parent ? pci_name(parent) : "NULL");
+    /* Phase A telemetry (2026-05-07): read PCIe LnkSta + AER status on
+     * GPU and parent bridge. Targets H16 (PCIe link transient) which
+     * persists even with iommu=off. PCIe capability register reads are
+     * passive (config-space only, no MMIO, no DMA) so this telemetry
+     * does NOT perturb the bug per feedback_observability_perturbs_bug. */
+    {
+        u16 gpu_lnksta = 0xffff, br_lnksta = 0xffff;
+        u32 gpu_aer_unc = 0, gpu_aer_cor = 0;
+        u32 br_aer_unc = 0, br_aer_cor = 0;
+        int aer_pos;
+
+        if (pdev) {
+            (void)pcie_capability_read_word(pdev, PCI_EXP_LNKSTA, &gpu_lnksta);
+            aer_pos = pci_find_ext_capability(pdev, PCI_EXT_CAP_ID_ERR);
+            if (aer_pos) {
+                (void)pci_read_config_dword(pdev, aer_pos + PCI_ERR_UNCOR_STATUS, &gpu_aer_unc);
+                (void)pci_read_config_dword(pdev, aer_pos + PCI_ERR_COR_STATUS, &gpu_aer_cor);
+            }
+        }
+        if (parent) {
+            (void)pcie_capability_read_word(parent, PCI_EXP_LNKSTA, &br_lnksta);
+            aer_pos = pci_find_ext_capability(parent, PCI_EXT_CAP_ID_ERR);
+            if (aer_pos) {
+                (void)pci_read_config_dword(parent, aer_pos + PCI_ERR_UNCOR_STATUS, &br_aer_unc);
+                (void)pci_read_config_dword(parent, aer_pos + PCI_ERR_COR_STATUS, &br_aer_cor);
+            }
+        }
+
+        NV_DEV_PRINTF(NV_DBG_ERRORS, nv,
+            "AORUS Lever M-recover [DIAG]: site=%-18s bar0=0x%llx "
+            "PMC_BOOT_0=%s%08x WPR2=%s%08x WPR2_up=%s parent=%s "
+            "GPU_LnkSta=0x%04x(Speed=%u Width=x%u Active=%c) "
+            "Br_LnkSta=0x%04x(Speed=%u Width=x%u Active=%c) "
+            "GPU_AER_Unc=0x%08x Cor=0x%08x Br_AER_Unc=0x%08x Cor=0x%08x\n",
+            site,
+            (unsigned long long)bar0_phys,
+            pmc_ok ? "0x" : "MAPFAIL:", pmc_boot_0,
+            wpr2_ok ? "0x" : "MAPFAIL:", wpr2_raw,
+            ((wpr2_raw & TB_EGPU_LEVER_M_WPR2_VAL_MASK) != 0) ? "YES" : "no",
+            parent ? pci_name(parent) : "NULL",
+            gpu_lnksta,
+            (gpu_lnksta & PCI_EXP_LNKSTA_CLS),
+            (gpu_lnksta & PCI_EXP_LNKSTA_NLW) >> 4,
+            (gpu_lnksta & PCI_EXP_LNKSTA_DLLLA) ? 'Y' : 'N',
+            br_lnksta,
+            (br_lnksta & PCI_EXP_LNKSTA_CLS),
+            (br_lnksta & PCI_EXP_LNKSTA_NLW) >> 4,
+            (br_lnksta & PCI_EXP_LNKSTA_DLLLA) ? 'Y' : 'N',
+            gpu_aer_unc, gpu_aer_cor, br_aer_unc, br_aer_cor);
+    }
 }
 
 /* Commit 2: probe-time WPR2-stuck detection.
