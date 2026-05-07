@@ -244,35 +244,61 @@ void tb_egpu_lever_m_diag_dump(nv_linux_state_t *nvl, const char *site)
      * GPU and parent bridge. Targets H16 (PCIe link transient) which
      * persists even with iommu=off. PCIe capability register reads are
      * passive (config-space only, no MMIO, no DMA) so this telemetry
-     * does NOT perturb the bug per feedback_observability_perturbs_bug. */
+     * does NOT perturb the bug per feedback_observability_perturbs_bug.
+     *
+     * G3-G extension (2026-05-07): when AER status is non-zero, dump
+     * Header Log + Uncor Mask + Cap/Control on a follow-up line. The
+     * Header Log captures the first TLP that triggered an Uncorrectable
+     * error; Uncor Mask shows which Unc bits are demoted to Advisory
+     * Non-Fatal Cor (explaining Cor=0x2000 source). Task #106.
+     *
+     * G3-G2 extension (2026-05-07): also capture ASPM control bits and
+     * Link Bandwidth Management Status (LBMS/LABS) on the [DIAG] line
+     * itself. ASPM L1 entry/exit triggers retraining which at Gen3 must
+     * repeat the equalisation phase — a candidate Gen3 GSP_LOCKDOWN
+     * trigger. LBMS/LABS distinguish explicit (kernel/driver wrote
+     * LnkCtl2) from autonomous (hardware-initiated) bandwidth changes. */
     {
         u16 gpu_lnksta = 0xffff, br_lnksta = 0xffff;
+        u16 gpu_lnkctl = 0xffff, br_lnkctl = 0xffff;
         u32 gpu_aer_unc = 0, gpu_aer_cor = 0;
+        u32 gpu_aer_unc_msk = 0, gpu_aer_capctl = 0;
+        u32 gpu_aer_hdr[4] = {0, 0, 0, 0};
         u32 br_aer_unc = 0, br_aer_cor = 0;
-        int aer_pos;
+        int gpu_aer_pos = 0, br_aer_pos = 0;
 
         if (pdev) {
             (void)pcie_capability_read_word(pdev, PCI_EXP_LNKSTA, &gpu_lnksta);
-            aer_pos = pci_find_ext_capability(pdev, PCI_EXT_CAP_ID_ERR);
-            if (aer_pos) {
-                (void)pci_read_config_dword(pdev, aer_pos + PCI_ERR_UNCOR_STATUS, &gpu_aer_unc);
-                (void)pci_read_config_dword(pdev, aer_pos + PCI_ERR_COR_STATUS, &gpu_aer_cor);
+            (void)pcie_capability_read_word(pdev, PCI_EXP_LNKCTL, &gpu_lnkctl);
+            gpu_aer_pos = pci_find_ext_capability(pdev, PCI_EXT_CAP_ID_ERR);
+            if (gpu_aer_pos) {
+                (void)pci_read_config_dword(pdev, gpu_aer_pos + PCI_ERR_UNCOR_STATUS, &gpu_aer_unc);
+                (void)pci_read_config_dword(pdev, gpu_aer_pos + PCI_ERR_COR_STATUS, &gpu_aer_cor);
+                (void)pci_read_config_dword(pdev, gpu_aer_pos + PCI_ERR_UNCOR_MASK, &gpu_aer_unc_msk);
+                (void)pci_read_config_dword(pdev, gpu_aer_pos + PCI_ERR_CAP, &gpu_aer_capctl);
+                (void)pci_read_config_dword(pdev, gpu_aer_pos + PCI_ERR_HEADER_LOG + 0,  &gpu_aer_hdr[0]);
+                (void)pci_read_config_dword(pdev, gpu_aer_pos + PCI_ERR_HEADER_LOG + 4,  &gpu_aer_hdr[1]);
+                (void)pci_read_config_dword(pdev, gpu_aer_pos + PCI_ERR_HEADER_LOG + 8,  &gpu_aer_hdr[2]);
+                (void)pci_read_config_dword(pdev, gpu_aer_pos + PCI_ERR_HEADER_LOG + 12, &gpu_aer_hdr[3]);
             }
         }
         if (parent) {
             (void)pcie_capability_read_word(parent, PCI_EXP_LNKSTA, &br_lnksta);
-            aer_pos = pci_find_ext_capability(parent, PCI_EXT_CAP_ID_ERR);
-            if (aer_pos) {
-                (void)pci_read_config_dword(parent, aer_pos + PCI_ERR_UNCOR_STATUS, &br_aer_unc);
-                (void)pci_read_config_dword(parent, aer_pos + PCI_ERR_COR_STATUS, &br_aer_cor);
+            (void)pcie_capability_read_word(parent, PCI_EXP_LNKCTL, &br_lnkctl);
+            br_aer_pos = pci_find_ext_capability(parent, PCI_EXT_CAP_ID_ERR);
+            if (br_aer_pos) {
+                (void)pci_read_config_dword(parent, br_aer_pos + PCI_ERR_UNCOR_STATUS, &br_aer_unc);
+                (void)pci_read_config_dword(parent, br_aer_pos + PCI_ERR_COR_STATUS, &br_aer_cor);
             }
         }
 
         NV_DEV_PRINTF(NV_DBG_ERRORS, nv,
             "AORUS Lever M-recover [DIAG]: site=%-18s bar0=0x%llx "
             "PMC_BOOT_0=%s%08x WPR2=%s%08x WPR2_up=%s parent=%s "
-            "GPU_LnkSta=0x%04x(Speed=%u Width=x%u Active=%c) "
-            "Br_LnkSta=0x%04x(Speed=%u Width=x%u Active=%c) "
+            "GPU_LnkSta=0x%04x(Speed=%u Width=x%u Active=%c LBMS=%c LABS=%c) "
+            "GPU_LnkCtl=0x%04x(ASPM=%u ClkPM=%c) "
+            "Br_LnkSta=0x%04x(Speed=%u Width=x%u Active=%c LBMS=%c LABS=%c) "
+            "Br_LnkCtl=0x%04x(ASPM=%u ClkPM=%c) "
             "GPU_AER_Unc=0x%08x Cor=0x%08x Br_AER_Unc=0x%08x Cor=0x%08x\n",
             site,
             (unsigned long long)bar0_phys,
@@ -284,11 +310,35 @@ void tb_egpu_lever_m_diag_dump(nv_linux_state_t *nvl, const char *site)
             (gpu_lnksta & PCI_EXP_LNKSTA_CLS),
             (gpu_lnksta & PCI_EXP_LNKSTA_NLW) >> 4,
             (gpu_lnksta & PCI_EXP_LNKSTA_DLLLA) ? 'Y' : 'N',
+            (gpu_lnksta & PCI_EXP_LNKSTA_LBMS) ? '1' : '0',
+            (gpu_lnksta & PCI_EXP_LNKSTA_LABS) ? '1' : '0',
+            gpu_lnkctl,
+            (gpu_lnkctl & PCI_EXP_LNKCTL_ASPMC),
+            (gpu_lnkctl & PCI_EXP_LNKCTL_CLKREQ_EN) ? '1' : '0',
             br_lnksta,
             (br_lnksta & PCI_EXP_LNKSTA_CLS),
             (br_lnksta & PCI_EXP_LNKSTA_NLW) >> 4,
             (br_lnksta & PCI_EXP_LNKSTA_DLLLA) ? 'Y' : 'N',
+            (br_lnksta & PCI_EXP_LNKSTA_LBMS) ? '1' : '0',
+            (br_lnksta & PCI_EXP_LNKSTA_LABS) ? '1' : '0',
+            br_lnkctl,
+            (br_lnkctl & PCI_EXP_LNKCTL_ASPMC),
+            (br_lnkctl & PCI_EXP_LNKCTL_CLKREQ_EN) ? '1' : '0',
             gpu_aer_unc, gpu_aer_cor, br_aer_unc, br_aer_cor);
+
+        /* G3-G follow-up: Header Log + masks ONLY when GPU-side AER
+         * status is non-zero. Keeps clean-boot logs uncluttered. */
+        if (gpu_aer_pos && (gpu_aer_unc || gpu_aer_cor)) {
+            NV_DEV_PRINTF(NV_DBG_ERRORS, nv,
+                "AORUS Lever M-recover [DIAG-AER]: site=%-18s "
+                "GPU_AER_UncMsk=0x%08x CapCtl=0x%08x "
+                "HdrLog=%08x_%08x_%08x_%08x "
+                "FirstErrPtr=%u\n",
+                site,
+                gpu_aer_unc_msk, gpu_aer_capctl,
+                gpu_aer_hdr[0], gpu_aer_hdr[1], gpu_aer_hdr[2], gpu_aer_hdr[3],
+                (gpu_aer_capctl & 0x1f));
+        }
     }
 }
 
