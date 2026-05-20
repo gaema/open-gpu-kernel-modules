@@ -270,9 +270,26 @@ static void tb_egpu_lever_m_reset_work_handler(struct work_struct *work)
     }
 
     nv_printf(NV_DBG_ERRORS,
-        "AORUS Lever M-recover: pci_reset_bus(%s) OK; awaiting slot_reset/"
-        "resume callbacks for verification + counter reset\n",
+        "AORUS Lever M-recover: pci_reset_bus(%s) OK; dispatching "
+        "slot_reset + resume helpers explicitly\n",
         pci_name(bridge));
+
+    /* Patch 0027: pci_reset_bus does NOT dispatch err_handlers->slot_reset
+     * or ->resume callbacks — those only fire when the AER subsystem
+     * drives recovery via PCI_ERS_RESULT_NEED_RESET. To unify the manual
+     * trigger path (post-rmInit-FAIL hook + sysfs force_trigger) with the
+     * AER path so both finish recovery accounting — PMC_BOOT_0 verify,
+     * success_count++, attempt_count reset to 0, TB_EGPU_GPU_STATE=READY
+     * uevent — we invoke our slot_reset helper here, and on RECOVERED
+     * also the resume helper. Both helpers handle their own logging and
+     * uevent emission. The DISCONNECT branch's surrender accounting is
+     * handled inside tb_egpu_lever_m_slot_reset(). */
+    {
+        pci_ers_result_t rs = tb_egpu_lever_m_slot_reset(pdev);
+        if (rs == PCI_ERS_RESULT_RECOVERED) {
+            tb_egpu_lever_m_slot_reset_resume(pdev);
+        }
+    }
 
 out_put:
     pci_dev_put(pdev);
