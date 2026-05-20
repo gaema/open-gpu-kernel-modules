@@ -153,6 +153,11 @@ void tb_egpu_lever_m_emit_uevent(struct pci_dev *pdev, const char *state);
 pci_ers_result_t tb_egpu_lever_m_slot_reset(struct pci_dev *pdev);
 void              tb_egpu_lever_m_slot_reset_resume(struct pci_dev *pdev);
 
+/* Patch 0028 (2026-05-08): hook for nv.c's post-rmInit-OK site.
+ * Resets attempt_count to 0 — verified end-to-end recovery. Safe to
+ * call on every successful adapter init (idempotent on cold boot). */
+void tb_egpu_lever_m_record_post_rminit_ok(nv_linux_state_t *nvl);
+
 /* AORUS Mode B telemetry S1 (2026-05-08): trigger-event AER capture.
  * Reactive helper called from Q-watchdog detection and AER error_detected
  * callback. Walks GPU -> bridge -> root_port (via aorus_walk_to_root_port

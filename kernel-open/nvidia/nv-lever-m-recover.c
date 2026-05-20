@@ -1111,8 +1111,20 @@ EXPORT_SYMBOL(tb_egpu_lever_m_slot_reset);
 /* Commit 3 (H4): pci_error_handlers resume helper.
  *
  * Called from nv_pci_resume() in nv-pci.c after slot_reset returned
- * RECOVERED. This is where we declare success: increment success_count,
- * reset attempt_count to 0, emit TB_EGPU_GPU_STATE=READY uevent.
+ * RECOVERED. This increments success_count (counting bus reset cycles
+ * that completed) and emits TB_EGPU_GPU_STATE=READY.
+ *
+ * Patch 0028 (2026-05-08): attempt_count is NO LONGER reset here.
+ * slot_reset_resume only proves the GPU is alive on the bus — but
+ * rm_init_adapter can still fail on the next call (e.g. WPR2 still
+ * stuck). Per design § H1, attempt_count must reset only on
+ * "successful recovery (slot_reset + verify GSP boots)" — slot_reset
+ * is half of that. The other half is verified at the post-rmInit-OK
+ * site in nv.c, which calls tb_egpu_lever_m_record_post_rminit_ok()
+ * below. Without this fix the H1 MaxAttempts gate is unreachable in
+ * the real-world storm scenario (the very pattern we lived through
+ * 2026-05-06): each failed full-recovery cycles attempt_count 0->1->0
+ * and the gate never engages.
  *
  * Patch 0024 v1 does NOT re-enter rm_init_adapter from this callback —
  * doing so safely requires preserving CUDA context state across reset,
@@ -1131,16 +1143,47 @@ void tb_egpu_lever_m_slot_reset_resume(struct pci_dev *pdev)
         return;
 
     atomic_inc(&nvl->lever_m->success_count);
-    atomic_set(&nvl->lever_m->attempt_count, 0);
 
     nv_printf(NV_DBG_ERRORS,
-        "AORUS Lever M-recover: resume — success_count=%d, attempt_count "
-        "reset to 0; emitting READY\n",
+        "AORUS Lever M-recover: resume — success_count=%d, bus reset done; "
+        "emitting READY (attempt_count cleared at next post-rmInit-OK)\n",
         atomic_read(&nvl->lever_m->success_count));
 
     tb_egpu_lever_m_emit_uevent(pdev, "READY");
 }
 EXPORT_SYMBOL(tb_egpu_lever_m_slot_reset_resume);
+
+/* Patch 0028 (2026-05-08): post-rmInit-OK hook.
+ *
+ * Called from nv.c after rm_init_adapter returns success — i.e. after
+ * GSP firmware has booted and the adapter is ready for use. This is
+ * the moment we can declare an end-to-end successful recovery (or a
+ * normal cold-boot init). Resets attempt_count to 0 so the next burst
+ * starts fresh.
+ *
+ * Safe to call on every cold-boot too (attempt_count is already 0 in
+ * the no-recovery-needed case, so this is idempotent). When the call
+ * follows a Lever M-recover bus reset cycle, this is what makes the
+ * H1 MaxAttempts gate meaningful: only verified-end-to-end recoveries
+ * clear the counter; failed retries accumulate and eventually surrender.
+ */
+void tb_egpu_lever_m_record_post_rminit_ok(nv_linux_state_t *nvl)
+{
+    int prev;
+
+    if (!nvl || !nvl->lever_m)
+        return;
+
+    prev = atomic_read(&nvl->lever_m->attempt_count);
+    if (prev > 0) {
+        nv_printf(NV_DBG_ERRORS,
+            "AORUS Lever M-recover: post-rmInit-OK observed with attempt_count=%d; "
+            "verified end-to-end recovery — resetting attempt_count to 0\n",
+            prev);
+    }
+    atomic_set(&nvl->lever_m->attempt_count, 0);
+}
+EXPORT_SYMBOL(tb_egpu_lever_m_record_post_rminit_ok);
 
 int tb_egpu_lever_m_recover_init(nv_linux_state_t *nvl)
 {

@@ -1559,6 +1559,11 @@ int nv_start_device(nv_state_t *nv, nvidia_stack_t *sp)
     }
     /* AORUS Lever M-recover diagnostic: post-rmInit SUCCESS path. */
     tb_egpu_lever_m_diag_dump(nvl, "post-rmInit-OK");
+    /* AORUS Lever M-recover Patch 0028 (2026-05-08): verified end-to-end
+     * recovery — reset attempt_count so the H1 MaxAttempts gate measures
+     * consecutive *failed* full-recoveries, not raw retry count. Safe on
+     * cold boot (attempt_count=0 already; idempotent). */
+    tb_egpu_lever_m_record_post_rminit_ok(nvl);
 
     /* Generate and cache the UUID for future callers */
     (void)rm_get_gpu_uuid_raw(sp, nv);
