@@ -27,6 +27,7 @@
 #include <linux/atomic.h>
 #include <linux/workqueue.h>
 #include <linux/types.h>
+#include <linux/pci.h>
 
 struct nv_linux_state_s;
 typedef struct nv_linux_state_s nv_linux_state_t;
@@ -34,9 +35,15 @@ typedef struct nv_linux_state_s nv_linux_state_t;
 struct tb_egpu_lever_m_recover
 {
     /* Recovery action serialised via this work item. Triggered by either
-     * the probe-time WPR2 detection path (commit 2) or the runtime AER
-     * error_detected callback (commit 3). For now: no-op stub. */
+     * the post-rmInit-FAIL hook (Commit 3) or the AER error_detected
+     * NEED_RESET path (Commit 3 H4). Handler now performs real
+     * pci_reset_bus on the upstream bridge. */
     struct work_struct  reset_work;
+
+    /* pdev refcounted at trigger time (pci_dev_get); released at handler
+     * completion (pci_dev_put). Lets the work handler reach the device
+     * without traversing nvl from container_of. */
+    struct pci_dev     *pdev_for_work;
 
     /* Re-entry guard. Set on schedule_work, cleared at end of handler.
      * Prevents recovery storms if multiple triggers fire simultaneously. */
@@ -47,13 +54,24 @@ struct tb_egpu_lever_m_recover
     atomic_t            success_count;    /* recoveries that completed */
     atomic_t            surrender_count;  /* MaxAttempts exhaustions */
 
-    /* Last fire timestamp (jiffies) — userspace can compute "is recovery
-     * happening NOW" by comparing to current jiffies. */
+    /* Last fire timestamp (jiffies) — also used by H2 rate-limit gate
+     * (NVreg_TbEgpuLeverMMinAttemptIntervalMs). */
     unsigned long       last_fire_jiffies;
 
-    /* Per-pdev attempt counter — current burst, resets on success. */
-    unsigned int        attempt_count;
+    /* Per-pdev attempt counter — current burst, resets to 0 on
+     * successful slot_reset/resume (H1), or after
+     * NVreg_TbEgpuLeverMSurrenderResetSec idle since last_fire_jiffies. */
+    atomic_t            attempt_count;
 };
+
+/* Module parameter externs — defined in nv-lever-m-recover.c, referenced
+ * from nv-pci.c (H4 error_detected gates) and from this file. */
+extern unsigned int NVreg_TbEgpuLeverMRecoverEnable;
+extern unsigned int NVreg_TbEgpuLeverMMaxAttempts;
+extern unsigned int NVreg_TbEgpuLeverMResetSettleMs;
+extern unsigned int NVreg_TbEgpuLeverMMinAttemptIntervalMs;
+extern unsigned int NVreg_TbEgpuLeverMSurrenderResetSec;
+extern unsigned int NVreg_TbEgpuLeverMTestForceTrigger;
 
 /* Lifecycle */
 int  tb_egpu_lever_m_recover_init(nv_linux_state_t *nvl);
@@ -113,6 +131,27 @@ bool tb_egpu_lever_m_check_wpr2_at_probe(nv_linux_state_t *nvl,
  * alternatively kept as a NVreg_TbEgpuLeverMDiagEnable opt-in.
  */
 void tb_egpu_lever_m_diag_dump(nv_linux_state_t *nvl, const char *site);
+
+/* Commit 3 (Patch 0024): post-rmInit-FAIL trigger.
+ *
+ * Called from nv_start_device() immediately after rm_init_adapter
+ * returns failure. Reads WPR2 status; if non-zero AND Lever M-recover
+ * is enabled, runs the H1/H2 gates and schedules the recovery work.
+ * Returns 0 in all cases (caller continues to its existing failure
+ * path; recovery happens asynchronously via the workqueue). */
+int  tb_egpu_lever_m_trigger_post_rminit_fail(nv_linux_state_t *nvl);
+
+/* Commit 3: emit a uevent to userspace with TB_EGPU_GPU_STATE=<state>.
+ * `state` should be one of "READY", "RECOVERING", "PERMANENT_FAIL".
+ * Used by udev rules / userspace subscribers to react to recovery
+ * lifecycle events. */
+void tb_egpu_lever_m_emit_uevent(struct pci_dev *pdev, const char *state);
+
+/* Commit 3 (H4): pci_error_handlers slot_reset / resume helpers.
+ * Called from nv-pci.c thin dispatchers (nv_pci_slot_reset / nv_pci_resume)
+ * registered in nv_pci_err_handlers. */
+pci_ers_result_t tb_egpu_lever_m_slot_reset(struct pci_dev *pdev);
+void              tb_egpu_lever_m_slot_reset_resume(struct pci_dev *pdev);
 
 /* AORUS Mode B telemetry S1 (2026-05-08): trigger-event AER capture.
  * Reactive helper called from Q-watchdog detection and AER error_detected

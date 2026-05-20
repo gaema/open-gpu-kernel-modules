@@ -2830,33 +2830,133 @@ extern struct dev_pm_ops nv_pm_ops;
 // times in rapid succession; we want one bright marker per failure event,
 // not log spam.
 //
+/* AORUS Lever M-recover Commit 3 (Patch 0024) — H4 truth-table
+ * implementation of error_detected.
+ *
+ *   | Enable | attempts<Max | rate-limit OK | result        |
+ *   |--------|--------------|---------------|---------------|
+ *   |   0    |      —       |       —       | DISCONNECT    |  (M-base)
+ *   |   1    |     YES      |      YES      | NEED_RESET    |  (recover)
+ *   |   1    |      NO      |       —       | DISCONNECT    |  (surrender + PERMANENT_FAIL)
+ *   |   1    |     YES      |       NO      | DISCONNECT    |  (rate-limited; defer)
+ *
+ * On NEED_RESET the kernel performs the bus reset itself and then
+ * delivers slot_reset / resume callbacks (handled below). On
+ * DISCONNECT the kernel marks the device permanently failed and the
+ * existing Lever I/J-2/N cleanup chain runs.
+ */
 static pci_ers_result_t
 nv_pci_error_detected(struct pci_dev *pci_dev, pci_channel_state_t state)
 {
     static int s_tb_egpu_lever_m_logged = 0;
+    nv_linux_state_t *nvl;
+    struct tb_egpu_lever_m_recover *lm = NULL;
+    unsigned long elapsed_ms;
+    int attempts;
+    pci_ers_result_t result = PCI_ERS_RESULT_DISCONNECT;
+    const char *result_str = "DISCONNECT";
+    const char *reason = "M-base (Enable=0)";
 
     if (!s_tb_egpu_lever_m_logged)
     {
         s_tb_egpu_lever_m_logged = 1;
         nv_printf(NV_DBG_ERRORS,
                   "AORUS Lever M-base: AER error_detected fired on %04x:%02x:%02x.%x "
-                  "(channel state=%d). Returning DISCONNECT to trigger clean teardown; "
-                  "Levers I/J-2/N will handle the GPU-lost cleanup chain.\n",
+                  "(channel state=%d).\n",
                   NV_PCI_DOMAIN_NUMBER(pci_dev), NV_PCI_BUS_NUMBER(pci_dev),
                   NV_PCI_SLOT_NUMBER(pci_dev), PCI_FUNC(pci_dev->devfn),
                   (int)state);
 
         /* AORUS Mode B telemetry S1 (2026-05-08): on first AER fire, dump
-         * full AER + DPC + link state. Reactive — fires only when this
-         * callback runs. Gated on log-once latch. */
+         * full AER + DPC + link state. */
         tb_egpu_dump_aer_trigger_event(pci_dev, "error-handler", NULL);
     }
 
-    return PCI_ERS_RESULT_DISCONNECT;
+    nvl = pci_get_drvdata(pci_dev);
+    if (nvl)
+        lm = nvl->lever_m;
+
+    if (!NVreg_TbEgpuLeverMRecoverEnable || !lm)
+    {
+        /* M-base behaviour (Enable=0 OR per-device state not allocated). */
+        result = PCI_ERS_RESULT_DISCONNECT;
+        reason = "M-base (Enable=0 or lever_m=NULL)";
+        goto log_and_return;
+    }
+
+    /* H1 burst-boundary: idle long enough since last fire? Treat as
+     * fresh burst. */
+    if (lm->last_fire_jiffies != 0 &&
+        time_after(jiffies,
+                   lm->last_fire_jiffies +
+                   msecs_to_jiffies(NVreg_TbEgpuLeverMSurrenderResetSec * 1000U)))
+    {
+        atomic_set(&lm->attempt_count, 0);
+    }
+
+    /* H2 rate-limit gate (cheaper to check than H1, so check first). */
+    if (lm->last_fire_jiffies != 0)
+    {
+        elapsed_ms = jiffies_to_msecs(jiffies - lm->last_fire_jiffies);
+        if (elapsed_ms < NVreg_TbEgpuLeverMMinAttemptIntervalMs)
+        {
+            result = PCI_ERS_RESULT_DISCONNECT;
+            reason = "rate-limited (H2)";
+            goto log_and_return;
+        }
+    }
+
+    /* H1 MaxAttempts gate. */
+    attempts = atomic_inc_return(&lm->attempt_count);
+    if (attempts > (int)NVreg_TbEgpuLeverMMaxAttempts)
+    {
+        atomic_inc(&lm->surrender_count);
+        tb_egpu_lever_m_emit_uevent(pci_dev, "PERMANENT_FAIL");
+        result = PCI_ERS_RESULT_DISCONNECT;
+        reason = "surrender (H1 MaxAttempts exhausted)";
+        goto log_and_return;
+    }
+
+    /* All gates passed: ask kernel to drive the bus reset; success
+     * accounting happens in slot_reset/resume. Update last_fire here so
+     * concurrent fires see the rate-limit. */
+    atomic_inc(&lm->fire_count);
+    lm->last_fire_jiffies = jiffies;
+    tb_egpu_lever_m_emit_uevent(pci_dev, "RECOVERING");
+    result = PCI_ERS_RESULT_NEED_RESET;
+    result_str = "NEED_RESET";
+    reason = "scheduling bus reset (H4 path)";
+
+log_and_return:
+    if (result != PCI_ERS_RESULT_NEED_RESET) {
+        /* Default: keep result_str in sync with result. */
+        result_str = "DISCONNECT";
+    }
+    nv_printf(NV_DBG_ERRORS,
+        "AORUS Lever M-recover: error_detected -> %s (%s; attempts=%d/%u)\n",
+        result_str, reason,
+        lm ? atomic_read(&lm->attempt_count) : -1,
+        NVreg_TbEgpuLeverMMaxAttempts);
+
+    return result;
+}
+
+/* Thin dispatchers for the slot_reset / resume callbacks; bodies live
+ * in nv-lever-m-recover.c so the recovery logic stays in one TU. */
+static pci_ers_result_t nv_pci_slot_reset(struct pci_dev *pci_dev)
+{
+    return tb_egpu_lever_m_slot_reset(pci_dev);
+}
+
+static void nv_pci_resume(struct pci_dev *pci_dev)
+{
+    tb_egpu_lever_m_slot_reset_resume(pci_dev);
 }
 
 static const struct pci_error_handlers nv_pci_err_handlers = {
     .error_detected = nv_pci_error_detected,
+    .slot_reset     = nv_pci_slot_reset,
+    .resume         = nv_pci_resume,
 };
 
 struct pci_driver nv_pci_driver = {

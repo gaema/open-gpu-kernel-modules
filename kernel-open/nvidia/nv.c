@@ -1547,6 +1547,13 @@ int nv_start_device(nv_state_t *nv, nvidia_stack_t *sp)
         NV_DEV_PRINTF(NV_DBG_ERRORS, nv,
                       "rm_init_adapter failed, device minor number %d\n",
                       nvl->minor_num);
+        /* AORUS Lever M-recover Commit 3 (Patch 0024): post-rmInit-FAIL
+         * trigger. Reads WPR2; if non-zero (and Lever M-recover is
+         * enabled + gates pass), schedules an async upstream-bridge bus
+         * reset on the kernel-global workqueue. Returns immediately;
+         * recovery happens out of this thread. The existing failure
+         * path below still runs unchanged. */
+        (void)tb_egpu_lever_m_trigger_post_rminit_fail(nvl);
         rc = -EIO;
         goto failed_release_irq;
     }
