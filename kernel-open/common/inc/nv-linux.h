@@ -1415,6 +1415,11 @@ typedef struct nv_linux_state_s {
 
     /* Per-device GPU init on probe setting, initialized from global NVreg_GpuInitOnProbe */
     NvBool init_on_probe;
+
+    /* AORUS Lever Q-watchdog (Phase 1c B4, 2026-05-05): per-device
+     * heartbeat kthread state. Forward-declared opaque pointer to
+     * avoid pulling nv-qwatchdog.h into common headers. */
+    struct tb_egpu_qwatchdog *qwd;
 } nv_linux_state_t;
 
 extern nv_linux_state_t *nv_linux_devices;
