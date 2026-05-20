@@ -2125,6 +2125,13 @@ void nv_stop_device(nv_state_t *nv, nvidia_stack_t *sp)
             nv_acpi_unregister_notifier(nvl);
             nv_shutdown_adapter(sp, nv, nvl);
         }
+        /* AORUS Lever M-recover Patch 0029: post-shutdown DIAG site.
+         * Inside nv_stop_device after rm_disable_adapter or
+         * nv_shutdown_adapter has run. usage_count is 0 at this point
+         * (nv_stop_device is only called when count reaches 0). This is
+         * the most diagnostic moment — captures GSP/firmware state
+         * immediately after the destabilising teardown sequence. */
+        tb_egpu_lever_m_close_path_diag(nvl, "post-shutdown", 0L, true);
     }
 
     if (!(nv->flags & NV_FLAG_PERSISTENT_SW_STATE))
@@ -2212,6 +2219,17 @@ nvidia_close_callback(
 
     nv = NV_STATE_PTR(nvl);
 
+    /* AORUS Lever M-recover Patch 0029: close-entry DIAG site.
+     * Captures pre-close state. is_last_close=true triggers full DIAG +
+     * AER snapshot only when this close will drive usage_count to 0
+     * (i.e. count==1 before any decrement). Otherwise emits a one-line
+     * marker. */
+    {
+        long _aorus_uc = atomic64_read(&nvl->usage_count);
+        tb_egpu_lever_m_close_path_diag(nvl, "close-entry",
+                                       _aorus_uc, _aorus_uc == 1);
+    }
+
     rm_cleanup_file_private(sp, nv, &nvlfp->nvfp);
 
     down(&nvl->mmap_lock);
@@ -2219,11 +2237,34 @@ nvidia_close_callback(
     up(&nvl->mmap_lock);
 
     down(&nvl->ldata_lock);
+
+    /* AORUS Lever M-recover Patch 0029: pre-stop DIAG site.
+     * Captures state immediately before nv_close_device runs. If this
+     * is the last close, nv_close_device will call nv_stop_device which
+     * runs the destabilising teardown sequence — diff this snapshot
+     * against post-shutdown to identify what the teardown mutates. */
+    {
+        long _aorus_uc = atomic64_read(&nvl->usage_count);
+        tb_egpu_lever_m_close_path_diag(nvl, "pre-stop",
+                                       _aorus_uc, _aorus_uc == 1);
+    }
+
     nv_close_device(nv, sp);
 
     bRemove = (!NV_IS_DEVICE_IN_SURPRISE_REMOVAL(nv)) &&
               (atomic64_read(&nvl->usage_count) == 0) &&
               rm_get_device_remove_flag(sp, nv->gpu_id);
+
+    /* AORUS Lever M-recover Patch 0029: close-exit DIAG site.
+     * Captures post-teardown state. usage_count==0 at this point on the
+     * last-close path means nv_stop_device just ran. Diff this against
+     * the next open's startdev-entry/pre-rmInit to pinpoint what the
+     * close path left in a state that breaks the next open. */
+    {
+        long _aorus_uc = atomic64_read(&nvl->usage_count);
+        tb_egpu_lever_m_close_path_diag(nvl, "close-exit",
+                                       _aorus_uc, _aorus_uc == 0);
+    }
 
     nv_free_file_private(nvlfp);
 
