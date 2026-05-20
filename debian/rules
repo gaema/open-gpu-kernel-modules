@@ -14,8 +14,11 @@ SRC_INSTALL_DIR := /usr/src/$(DKMS_PACKAGE_NAME)-$(DKMS_PACKAGE_VERSION)
 %:
 	dh $@
 
-# Disable the auto-generated configure / build / test steps -- there
-# is nothing to compile at package-build time.
+# Disable the auto-generated configure / build / test / clean steps --
+# there is nothing to compile at package-build time, and the upstream
+# `make clean` requires a configured kernel build tree which is not
+# something we have at package-build time.
+override_dh_auto_clean:
 override_dh_auto_configure:
 override_dh_auto_build:
 override_dh_auto_test:
