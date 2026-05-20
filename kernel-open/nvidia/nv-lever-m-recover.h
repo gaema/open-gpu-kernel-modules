@@ -158,6 +158,12 @@ void              tb_egpu_lever_m_slot_reset_resume(struct pci_dev *pdev);
  * call on every successful adapter init (idempotent on cold boot). */
 void tb_egpu_lever_m_record_post_rminit_ok(nv_linux_state_t *nvl);
 
+/* Patch 0030 (2026-05-08): pdev-based DIAG dump for cross-module callers
+ * (UVM module specifically). Same state capture as tb_egpu_lever_m_diag_dump
+ * but takes pci_dev directly rather than nv_linux_state_t. Output uses an
+ * [UVM-DIAG] tag to distinguish from /dev/nvidia0-side [DIAG] events. */
+void tb_egpu_lever_m_diag_dump_pdev(struct pci_dev *pdev, const char *site);
+
 /* Patch 0029 (2026-05-08): close-path DIAG marker.
  *
  * Extends the open-side DIAG infrastructure (probe-end / startdev-entry
