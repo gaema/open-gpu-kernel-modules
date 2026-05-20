@@ -89,6 +89,30 @@ module_param(NVreg_TbEgpuLeverMResetSettleMs, uint, 0644);
 MODULE_PARM_DESC(NVreg_TbEgpuLeverMResetSettleMs,
     "AORUS Lever M-recover: settle delay (ms) after bus reset before re-checking (default 500)");
 
+/* G3-H (2026-05-07): Match Windows AER configuration.
+ *
+ * Empirical (windows-test/powershell-cmds.txt 2026-05-07):
+ *   Windows DEVPKEY_PciDevice_Uncorrectable_Error_Mask = 0
+ *
+ * Linux observed (archive/gen3-fail-2026-05-07-165158, port-A and port-B
+ * boots): GPU_AER_UncMsk = 0x00400000 (bit 22 = Uncorrectable Internal
+ * Error MASKED). When Internal Error fires, masking demotes it to
+ * Advisory Non-Fatal (Cor bit 13 = 0x00002000) — observed at every
+ * probe-end. Header Log is bypassed.
+ *
+ * Setting UncMask = 0 lets Internal Error fire as Uncorrectable Non-Fatal,
+ * which:
+ *   - Triggers standard AER recovery flow (pci_error_handlers callbacks)
+ *   - Hooks into our Lever M-recover state machine via slot_reset/resume
+ *   - Populates Header Log with the offending TLP for diagnosis
+ *
+ * Default-on. Disable via NVreg_TbEgpuUncMaskClearEnable=0 if it causes
+ * regressions. Task #106. */
+unsigned int NVreg_TbEgpuUncMaskClearEnable = 1;
+module_param(NVreg_TbEgpuUncMaskClearEnable, uint, 0644);
+MODULE_PARM_DESC(NVreg_TbEgpuUncMaskClearEnable,
+    "AORUS G3-H: clear GPU AER UncMask at probe to match Windows (1=on default, 0=off)");
+
 /* No-op work handler stub — Commit 2 fills in the actual recovery
  * sequence. For Commit 1 we just log that the workqueue plumbing fired,
  * increment the counter, and return. Useful for sanity-checking the
@@ -637,6 +661,35 @@ int tb_egpu_lever_m_recover_init(nv_linux_state_t *nvl)
 {
     struct tb_egpu_lever_m_recover *lm;
     nv_state_t *nv = NV_STATE_PTR(nvl);
+
+    /* G3-H: clear GPU AER UncMask at probe to match Windows behavior.
+     * Runs regardless of NVreg_TbEgpuLeverMRecoverEnable since unmasking
+     * is independent of the recovery state machine — even with M-recover
+     * disabled, we want errors visible rather than silently demoted. */
+    if (NVreg_TbEgpuUncMaskClearEnable && nvl->pci_dev)
+    {
+        struct pci_dev *pdev = nvl->pci_dev;
+        int aer_pos = pci_find_ext_capability(pdev, PCI_EXT_CAP_ID_ERR);
+        if (aer_pos)
+        {
+            u32 old_mask = 0;
+            (void)pci_read_config_dword(pdev, aer_pos + PCI_ERR_UNCOR_MASK, &old_mask);
+            if (old_mask != 0)
+            {
+                (void)pci_write_config_dword(pdev, aer_pos + PCI_ERR_UNCOR_MASK, 0);
+                NV_DEV_PRINTF(NV_DBG_ERRORS, nv,
+                    "AORUS UncMaskClear (G3-H): GPU AER UncMask 0x%08x -> 0x00000000 "
+                    "(matching Windows; un-masks Internal Error so Unc Non-Fatal fires "
+                    "instead of Cor=0x2000 demotion)\n",
+                    old_mask);
+            }
+            else
+            {
+                NV_DEV_PRINTF(NV_DBG_INFO, nv,
+                    "AORUS UncMaskClear (G3-H): GPU AER UncMask already 0x00000000; no change\n");
+            }
+        }
+    }
 
     if (!NVreg_TbEgpuLeverMRecoverEnable)
     {
