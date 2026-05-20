@@ -79,7 +79,18 @@ ccflags-y += -I$(src)/common/inc
 ccflags-y += -I$(src)
 ccflags-y += -Wall $(DEFINES) $(INCLUDES) -Wno-cast-qual -Wno-format-extra-args
 ccflags-y += -D__KERNEL__ -DMODULE -DNVRM
-ccflags-y += -DNV_VERSION_STRING=\"595.71.05-aorus.5\"
+
+# AORUS Patch 0025 (2026-05-08): single source of truth for the version
+# string. Read NVIDIA_VERSION from the repo-root version.mk so a bump
+# there propagates to MODULE_VERSION() automatically. Prior to this,
+# patch 0005 hardcoded the literal here AND set NVIDIA_VERSION in
+# version.mk; subsequent patches (0016/0017/0018/0020) bumped only
+# version.mk and the strings drifted (Kbuild left at aorus.5 while
+# version.mk reached aorus.10). kbuild's .cmd hashing detects the
+# expanded -D value changing and rebuilds nv.o accordingly, so a bare
+# `make modules` after a version.mk bump produces the correct modinfo.
+include $(src)/../version.mk
+ccflags-y += -DNV_VERSION_STRING=\"$(NVIDIA_VERSION)\"
 
 # Include and link Tegra out-of-tree modules.
 ifneq ($(wildcard /usr/src/nvidia/nvidia-public),)
