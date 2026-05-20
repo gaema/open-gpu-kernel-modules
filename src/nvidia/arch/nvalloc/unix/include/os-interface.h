@@ -108,6 +108,14 @@ NV_STATUS   NV_API_CALL  os_pci_write_word                (void *, NvU32, NvU16)
 NV_STATUS   NV_API_CALL  os_pci_write_dword               (void *, NvU32, NvU32);
 NvBool      NV_API_CALL  os_pci_remove_supported          (void);
 void        NV_API_CALL  os_pci_remove                    (void *);
+//
+// AORUS Lever Q (2026-05-04): two helpers used by Lever Q-passive and
+// Q-active in osDevReadReg032/016/008 to detect & propagate
+// disconnected device state without RM-side code including
+// <linux/pci.h>. See docs/lever-Q-design.md.
+//
+NvBool      NV_API_CALL  os_pci_is_disconnected           (void *);
+void        NV_API_CALL  os_pci_set_disconnected          (void *);
 void*       NV_API_CALL  os_map_kernel_space              (NvU64, NvU64, NvU32);
 void        NV_API_CALL  os_unmap_kernel_space            (void *, NvU64);
 NV_STATUS   NV_API_CALL  os_flush_cpu_cache_all           (void);
