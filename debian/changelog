@@ -1,0 +1,16 @@
+nvidia-kernel-open-dkms-gaema (595.71.05-gaema.12-1) unstable; urgency=medium
+
+  * Initial gaema-engine build of NVIDIA open-gpu-kernel-modules 595.71.05.
+  * Imports the apnex/aorus-5090-egpu 30-patch series (Lever M-recover,
+    Lever O/P/Q telemetry + watchdog, AER err_handlers surface, UVM
+    close-path DIAG) on top of upstream tag 595.71.05.
+  * Flips NVreg_TbEgpuUncMaskClearEnable default from 1 to 0; the
+    Windows-AER-clear code path is compiled in (anchors preserved for
+    later patches) but never reached at runtime unless re-enabled via
+    `modprobe nvidia NVreg_TbEgpuUncMaskClearEnable=1`.
+  * Marks the build as `595.71.05-gaema.12` (modinfo + DKMS module
+    version) so it is unambiguous in fleet inventory.
+  * Conflicts/Replaces stock `nvidia-kernel-open-dkms` to prevent a
+    later `apt upgrade` from clobbering the patched source.
+
+ -- gaema-engine <noreply@gaema.invalid>  Tue, 19 May 2026 00:00:00 +0000

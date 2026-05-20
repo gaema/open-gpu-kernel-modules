@@ -1,0 +1,24 @@
+Source: nvidia-kernel-open-dkms-gaema
+Section: kernel
+Priority: optional
+Maintainer: gaema-engine <noreply@gaema.invalid>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.6.2
+Homepage: https://github.com/NVIDIA/open-gpu-kernel-modules
+
+Package: nvidia-kernel-open-dkms-gaema
+Architecture: all
+Depends: ${misc:Depends}, dkms (>= 2.1.0.0), build-essential, libc6-dev
+Provides: nvidia-kernel-open-dkms (= 595.71.05-gaema.12-1)
+Replaces: nvidia-kernel-open-dkms
+Conflicts: nvidia-kernel-open-dkms
+Description: NVIDIA open GPU kernel modules (DKMS, patched for gaema-engine Blackwell GSP-wedge mitigation)
+ NVIDIA open-gpu-kernel-modules 595.71.05 source tree with the 30-patch
+ apnex/aorus-5090-egpu series imported on top, plus a one-line follow-up
+ that flips the NVreg_TbEgpuUncMaskClearEnable module-parameter default
+ to 0. DKMS rebuilds the nvidia/nvidia-modeset/nvidia-drm/nvidia-uvm/
+ nvidia-peermem modules per kernel.
+ .
+ This package conflicts with the stock nvidia-kernel-open-dkms so a
+ future `apt upgrade` cannot silently replace the patched source tree
+ with an unpatched one. Install with `apt-mark hold` to be explicit.
