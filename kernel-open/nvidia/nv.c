@@ -24,7 +24,14 @@
 #include <linux/module.h>  // for MODULE_FIRMWARE
 
 // must precede "nv.h" and "nv-firmware.h" includes
-#define NV_FIRMWARE_FOR_NAME(name)  "nvidia/" NV_VERSION_STRING "/" name ".bin"
+//
+// gaema: firmware path uses NV_FIRMWARE_VERSION_STRING (=NVIDIA_NVID_VERSION,
+// unsuffixed upstream version, e.g. "595.71.05") rather than NV_VERSION_STRING
+// (which carries our "-gaema.12" mark). The stock firmware-nvidia-gsp Debian
+// package installs .bin files at /lib/firmware/nvidia/<NVIDIA_NVID_VERSION>/;
+// using NV_VERSION_STRING here makes the driver look for a path that doesn't
+// exist (RmInitAdapter -> RmFetchGspRmImages: No firmware image found).
+#define NV_FIRMWARE_FOR_NAME(name)  "nvidia/" NV_FIRMWARE_VERSION_STRING "/" name ".bin"
 #define NV_FIRMWARE_DECLARE_GSP(name) \
     MODULE_FIRMWARE(NV_FIRMWARE_FOR_NAME(name));
 #include "nv-firmware.h"

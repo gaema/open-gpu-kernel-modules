@@ -91,6 +91,12 @@ ccflags-y += -D__KERNEL__ -DMODULE -DNVRM
 # `make modules` after a version.mk bump produces the correct modinfo.
 include $(src)/../version.mk
 ccflags-y += -DNV_VERSION_STRING=\"$(NVIDIA_VERSION)\"
+# gaema: firmware lookup uses the unsuffixed upstream version (e.g. 595.71.05)
+# so the patched build (modinfo says 595.71.05-gaema.12) still resolves the
+# stock firmware-nvidia-gsp .bin files installed at /lib/firmware/nvidia/<ver>/.
+# Without this, the driver would look for nvidia/595.71.05-gaema.12/gsp_ga10x.bin
+# which doesn't exist and RmInitAdapter fails with NV_ERR_GPU_INIT_ERROR.
+ccflags-y += -DNV_FIRMWARE_VERSION_STRING=\"$(NVIDIA_NVID_VERSION)\"
 
 # Include and link Tegra out-of-tree modules.
 ifneq ($(wildcard /usr/src/nvidia/nvidia-public),)

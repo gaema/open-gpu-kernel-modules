@@ -1,3 +1,15 @@
+nvidia-kernel-open-dkms-gaema (595.71.05-gaema.12-3) unstable; urgency=medium
+
+  * Fix GSP firmware load path: route NV_FIRMWARE_FOR_NAME() through a new
+    NV_FIRMWARE_VERSION_STRING that ccflags-y sets to NVIDIA_NVID_VERSION
+    (unsuffixed, e.g. 595.71.05) instead of NV_VERSION_STRING (which carries
+    the gaema.12 mark). The driver now resolves /lib/firmware/nvidia/595.71.05/
+    where firmware-nvidia-gsp actually installs the .bin files, so
+    RmFetchGspRmImages no longer fails with "No firmware image found".
+    modinfo / module version stamp keeps the gaema.12 suffix.
+
+ -- gaema-engine <noreply@gaema.invalid>  Wed, 20 May 2026 06:00:00 +0000
+
 nvidia-kernel-open-dkms-gaema (595.71.05-gaema.12-2) unstable; urgency=medium
 
   * Fix Provides: nvidia-kernel-open-dkms version to (= 595.71.05-1)
