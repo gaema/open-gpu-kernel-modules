@@ -1,3 +1,13 @@
+nvidia-kernel-open-dkms-gaema (595.71.05-gaema.12-2) unstable; urgency=medium
+
+  * Fix Provides: nvidia-kernel-open-dkms version to (= 595.71.05-1)
+    so the package satisfies stock nvidia-driver's exact-version Depends.
+    The previous Provides (= 595.71.05-gaema.12-1) was rejected by dpkg
+    because nvidia-driver = 595.71.05-1 demands the matching version on
+    its alternative.
+
+ -- gaema-engine <noreply@gaema.invalid>  Wed, 20 May 2026 00:00:00 +0000
+
 nvidia-kernel-open-dkms-gaema (595.71.05-gaema.12-1) unstable; urgency=medium
 
   * Initial gaema-engine build of NVIDIA open-gpu-kernel-modules 595.71.05.

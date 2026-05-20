@@ -9,7 +9,7 @@ Homepage: https://github.com/NVIDIA/open-gpu-kernel-modules
 Package: nvidia-kernel-open-dkms-gaema
 Architecture: all
 Depends: ${misc:Depends}, dkms (>= 2.1.0.0), build-essential, libc6-dev
-Provides: nvidia-kernel-open-dkms (= 595.71.05-gaema.12-1)
+Provides: nvidia-kernel-open-dkms (= 595.71.05-1)
 Replaces: nvidia-kernel-open-dkms
 Conflicts: nvidia-kernel-open-dkms
 Description: NVIDIA open GPU kernel modules (DKMS, patched for gaema-engine Blackwell GSP-wedge mitigation)
