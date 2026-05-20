@@ -50,11 +50,16 @@
 #include "nv-linux.h"
 #include "nv-qwatchdog.h"
 
+#include "nv-lever-m-recover.h"  /* tb_egpu_dump_aer_trigger_event() */
+
 #include <linux/kthread.h>
 #include <linux/delay.h>
 #include <linux/slab.h>
 #include <linux/err.h>
 #include <linux/moduleparam.h>
+#include <linux/jiffies.h>
+#include <linux/device.h>
+#include <linux/sysfs.h>
 
 /* Module parameters */
 
@@ -149,6 +154,15 @@ static int tb_egpu_qwatchdog_thread(void *data)
                     "subsequent ioctl-path MMIO reads will short-circuit "
                     "via Q-passive.\n",
                     boot_0, atomic_read(&qwd->cycles));
+
+                /* AORUS Mode B telemetry S1 + S3 (2026-05-08): on first
+                 * detection of an episode, dump full AER + DPC + link
+                 * state to dmesg AND populate persistent S3 state. Inside
+                 * the latch so it fires once per episode. */
+                qwd->last_detection_jiffies = jiffies;
+                qwd->last_pmc_boot_0        = boot_0;
+                tb_egpu_dump_aer_trigger_event(nvl->pci_dev, "qwatchdog-detect",
+                                              &qwd->last_aer);
             }
 
             os_pci_set_disconnected(nv->handle);
@@ -206,6 +220,62 @@ static DEVICE_ATTR(tb_egpu_qwatchdog_cycles, 0444,
 static DEVICE_ATTR(tb_egpu_qwatchdog_detections, 0444,
                    tb_egpu_qwatchdog_detections_show, NULL);
 
+/* AORUS Mode B telemetry S3 (2026-05-08): persistent detection state. */
+
+static ssize_t tb_egpu_qwatchdog_last_detection_jiffies_show(
+    struct device *dev, struct device_attribute *attr, char *buf)
+{
+    struct pci_dev *pdev = to_pci_dev(dev);
+    nv_linux_state_t *nvl = pci_get_drvdata(pdev);
+    if (!nvl || !nvl->qwd)
+        return scnprintf(buf, PAGE_SIZE, "0\n");
+    return scnprintf(buf, PAGE_SIZE, "%lu\n", nvl->qwd->last_detection_jiffies);
+}
+
+static ssize_t tb_egpu_qwatchdog_last_pmc_boot_0_show(
+    struct device *dev, struct device_attribute *attr, char *buf)
+{
+    struct pci_dev *pdev = to_pci_dev(dev);
+    nv_linux_state_t *nvl = pci_get_drvdata(pdev);
+    if (!nvl || !nvl->qwd)
+        return scnprintf(buf, PAGE_SIZE, "0x00000000\n");
+    return scnprintf(buf, PAGE_SIZE, "0x%08x\n", nvl->qwd->last_pmc_boot_0);
+}
+
+static ssize_t tb_egpu_qwatchdog_last_aer_summary_show(
+    struct device *dev, struct device_attribute *attr, char *buf)
+{
+    struct pci_dev *pdev = to_pci_dev(dev);
+    nv_linux_state_t *nvl = pci_get_drvdata(pdev);
+    struct tb_egpu_qwatchdog_aer_snapshot *s;
+
+    if (!nvl || !nvl->qwd)
+        return scnprintf(buf, PAGE_SIZE, "(no qwatchdog state)\n");
+    s = &nvl->qwd->last_aer;
+    if (!s->valid)
+        return scnprintf(buf, PAGE_SIZE,
+            "(no detection event yet — qwatchdog has run %d cycles)\n",
+            atomic_read(&nvl->qwd->cycles));
+    return scnprintf(buf, PAGE_SIZE,
+        "GPU_AER_UESta=0x%08x  CESta=0x%08x\n"
+        "Br_AER_UESta=0x%08x   CESta=0x%08x\n"
+        "Root_AER_UESta=0x%08x CESta=0x%08x\n"
+        "Root_RootSta=0x%08x   DPC_Status=0x%04x\n"
+        "captured_at_jiffies=%lu pmc_boot_0=0x%08x\n",
+        s->gpu_aer_uesta, s->gpu_aer_cesta,
+        s->br_aer_uesta, s->br_aer_cesta,
+        s->root_aer_uesta, s->root_aer_cesta,
+        s->root_rootsta, s->dpc_status,
+        nvl->qwd->last_detection_jiffies, nvl->qwd->last_pmc_boot_0);
+}
+
+static DEVICE_ATTR(tb_egpu_qwatchdog_last_detection_jiffies, 0444,
+                   tb_egpu_qwatchdog_last_detection_jiffies_show, NULL);
+static DEVICE_ATTR(tb_egpu_qwatchdog_last_pmc_boot_0, 0444,
+                   tb_egpu_qwatchdog_last_pmc_boot_0_show, NULL);
+static DEVICE_ATTR(tb_egpu_qwatchdog_last_aer_summary, 0444,
+                   tb_egpu_qwatchdog_last_aer_summary_show, NULL);
+
 int tb_egpu_qwatchdog_init(nv_linux_state_t *nvl)
 {
     struct tb_egpu_qwatchdog *qwd;
@@ -258,6 +328,16 @@ int tb_egpu_qwatchdog_init(nv_linux_state_t *nvl)
         if (device_create_file(&nvl->pci_dev->dev, &dev_attr_tb_egpu_qwatchdog_detections) != 0)
             NV_DEV_PRINTF(NV_DBG_INFO, nv,
                 "AORUS Lever Q-watchdog: device_create_file(detections) failed\n");
+        /* S3 telemetry sysfs (2026-05-08). */
+        if (device_create_file(&nvl->pci_dev->dev, &dev_attr_tb_egpu_qwatchdog_last_detection_jiffies) != 0)
+            NV_DEV_PRINTF(NV_DBG_INFO, nv,
+                "AORUS Lever Q-watchdog: device_create_file(last_detection_jiffies) failed\n");
+        if (device_create_file(&nvl->pci_dev->dev, &dev_attr_tb_egpu_qwatchdog_last_pmc_boot_0) != 0)
+            NV_DEV_PRINTF(NV_DBG_INFO, nv,
+                "AORUS Lever Q-watchdog: device_create_file(last_pmc_boot_0) failed\n");
+        if (device_create_file(&nvl->pci_dev->dev, &dev_attr_tb_egpu_qwatchdog_last_aer_summary) != 0)
+            NV_DEV_PRINTF(NV_DBG_INFO, nv,
+                "AORUS Lever Q-watchdog: device_create_file(last_aer_summary) failed\n");
     }
 
     return 0;
@@ -275,6 +355,10 @@ void tb_egpu_qwatchdog_stop(nv_linux_state_t *nvl)
     {
         device_remove_file(&nvl->pci_dev->dev, &dev_attr_tb_egpu_qwatchdog_cycles);
         device_remove_file(&nvl->pci_dev->dev, &dev_attr_tb_egpu_qwatchdog_detections);
+        /* S3 telemetry sysfs cleanup (2026-05-08). */
+        device_remove_file(&nvl->pci_dev->dev, &dev_attr_tb_egpu_qwatchdog_last_detection_jiffies);
+        device_remove_file(&nvl->pci_dev->dev, &dev_attr_tb_egpu_qwatchdog_last_pmc_boot_0);
+        device_remove_file(&nvl->pci_dev->dev, &dev_attr_tb_egpu_qwatchdog_last_aer_summary);
     }
 
     qwd = nvl->qwd;

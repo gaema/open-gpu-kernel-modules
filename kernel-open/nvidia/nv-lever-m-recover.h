@@ -114,4 +114,15 @@ bool tb_egpu_lever_m_check_wpr2_at_probe(nv_linux_state_t *nvl,
  */
 void tb_egpu_lever_m_diag_dump(nv_linux_state_t *nvl, const char *site);
 
+/* AORUS Mode B telemetry S1 (2026-05-08): trigger-event AER capture.
+ * Reactive helper called from Q-watchdog detection and AER error_detected
+ * callback. Walks GPU -> bridge -> root_port (via aorus_walk_to_root_port
+ * in the .c file), dumps full AER + DPC + link state in one printk block.
+ * `out` (optional) receives a compact snapshot for sysfs persistence (S3). */
+struct pci_dev;
+struct tb_egpu_qwatchdog_aer_snapshot;  /* full def in nv-qwatchdog.h */
+void tb_egpu_dump_aer_trigger_event(struct pci_dev *gpu_pdev,
+                                   const char *trigger,
+                                   struct tb_egpu_qwatchdog_aer_snapshot *out);
+
 #endif /* _NV_LEVER_M_RECOVER_H_ */

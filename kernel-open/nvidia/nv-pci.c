@@ -2845,6 +2845,11 @@ nv_pci_error_detected(struct pci_dev *pci_dev, pci_channel_state_t state)
                   NV_PCI_DOMAIN_NUMBER(pci_dev), NV_PCI_BUS_NUMBER(pci_dev),
                   NV_PCI_SLOT_NUMBER(pci_dev), PCI_FUNC(pci_dev->devfn),
                   (int)state);
+
+        /* AORUS Mode B telemetry S1 (2026-05-08): on first AER fire, dump
+         * full AER + DPC + link state. Reactive — fires only when this
+         * callback runs. Gated on log-once latch. */
+        tb_egpu_dump_aer_trigger_event(pci_dev, "error-handler", NULL);
     }
 
     return PCI_ERS_RESULT_DISCONNECT;
