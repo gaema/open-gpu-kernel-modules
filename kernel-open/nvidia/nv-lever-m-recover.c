@@ -363,6 +363,55 @@ static DEVICE_ATTR(tb_egpu_lever_m_surrenders, 0444,
 static DEVICE_ATTR(tb_egpu_lever_m_last_fire_jiffies, 0444,
                    tb_egpu_lever_m_last_fire_jiffies_show, NULL);
 
+/* Patch 0026 (Phase 3 test path) — write-only sysfs trigger.
+ *
+ *   echo 1 > /sys/bus/pci/devices/0000:04:00.0/tb_egpu_lever_m_force_trigger
+ *
+ * Calls tb_egpu_lever_m_trigger_post_rminit_fail() directly, as if the
+ * post-rmInit-FAIL hook in nv.c had fired. The trigger function still
+ * applies all H1/H2/Enable gates internally; if Enable=0 it's a no-op,
+ * if rate-limited it defers, etc. Combined with NVreg_TbEgpuLever-
+ * MTestForceTrigger=1 (which overrides the WPR2-clear branch inside
+ * the trigger function), this exercises the full recovery path on a
+ * healthy system without having to deliberately fail rm_init_adapter.
+ *
+ * Mode 0200 (root write only). Writing 0 is a no-op so the file can
+ * be safely tab-completed/echoed without firing.
+ */
+static ssize_t tb_egpu_lever_m_force_trigger_store(struct device *dev,
+                                                  struct device_attribute *attr,
+                                                  const char *buf, size_t count)
+{
+    struct pci_dev *pdev = to_pci_dev(dev);
+    nv_linux_state_t *nvl;
+    unsigned long val;
+    int rc;
+
+    if (!pdev)
+        return -ENODEV;
+
+    nvl = pci_get_drvdata(pdev);
+    if (!nvl)
+        return -ENODEV;
+
+    rc = kstrtoul(buf, 0, &val);
+    if (rc != 0)
+        return rc;
+
+    if (val == 0)
+        return count;
+
+    nv_printf(NV_DBG_ERRORS,
+        "AORUS Lever M-recover: sysfs force_trigger fired (val=%lu) — "
+        "invoking trigger as if from post-rmInit-FAIL\n", val);
+    (void)tb_egpu_lever_m_trigger_post_rminit_fail(nvl);
+
+    return count;
+}
+
+static DEVICE_ATTR(tb_egpu_lever_m_force_trigger, 0200,
+                   NULL, tb_egpu_lever_m_force_trigger_store);
+
 /* Diagnostic telemetry helper (2026-05-06).
  *
  * Reads PMC_BOOT_0 (bus-alive sanity) and WPR2_ADDR_HI (stuck check) via
@@ -1162,6 +1211,9 @@ int tb_egpu_lever_m_recover_init(nv_linux_state_t *nvl)
         if (device_create_file(&nvl->pci_dev->dev, &dev_attr_tb_egpu_lever_m_last_fire_jiffies) != 0)
             NV_DEV_PRINTF(NV_DBG_INFO, nv,
                 "AORUS Lever M-recover: device_create_file(last_fire_jiffies) failed\n");
+        if (device_create_file(&nvl->pci_dev->dev, &dev_attr_tb_egpu_lever_m_force_trigger) != 0)
+            NV_DEV_PRINTF(NV_DBG_INFO, nv,
+                "AORUS Lever M-recover: device_create_file(force_trigger) failed\n");
     }
 
     NV_DEV_PRINTF(NV_DBG_INFO, nv,
@@ -1187,6 +1239,7 @@ void tb_egpu_lever_m_recover_stop(nv_linux_state_t *nvl)
         device_remove_file(&nvl->pci_dev->dev, &dev_attr_tb_egpu_lever_m_successes);
         device_remove_file(&nvl->pci_dev->dev, &dev_attr_tb_egpu_lever_m_surrenders);
         device_remove_file(&nvl->pci_dev->dev, &dev_attr_tb_egpu_lever_m_last_fire_jiffies);
+        device_remove_file(&nvl->pci_dev->dev, &dev_attr_tb_egpu_lever_m_force_trigger);
     }
 
     lm = nvl->lever_m;
