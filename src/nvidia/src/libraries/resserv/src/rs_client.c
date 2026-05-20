@@ -841,7 +841,12 @@ clientFreeResource_IMPL
     _refRemoveAllDependencies(pResourceRef);
 
     status = serverFreeResourceRpcUnderLock(pServer, pParams);
-    NV_ASSERT((status == NV_OK) || (status == NV_ERR_GPU_IN_FULLCHIP_RESET));
+    // AORUS Lever J-2 patch (2026-05-03): accept GPU_IS_LOST.
+    if (status == NV_ERR_GPU_IS_LOST) {
+        NV_PRINTF(LEVEL_ERROR,
+                  "AORUS Lever J-2 (rs_client.c:844): cleanup RPC returned GPU_IS_LOST, gracefully ignoring\n");
+    }
+    NV_ASSERT((status == NV_OK) || (status == NV_ERR_GPU_IN_FULLCHIP_RESET) || (status == NV_ERR_GPU_IS_LOST));
 
     // NV_PRINTF(LEVEL_INFO, "hClient %x: Freeing hResource: %x\n",
     //          pClient->hClient, pResourceRef->hResource);

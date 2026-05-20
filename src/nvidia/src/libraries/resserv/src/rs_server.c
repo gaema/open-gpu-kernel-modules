@@ -256,7 +256,12 @@ NV_STATUS serverFreeResourceTreeUnderLock(RsServer *pServer, RS_RES_FREE_PARAMS 
             goto done;
 
         status = clientFreeResource(pResourceRef->pClient, pServer, pFreeParams);
-        NV_ASSERT((status == NV_OK) || (status == NV_ERR_GPU_IN_FULLCHIP_RESET));
+        // AORUS Lever J-2 patch (2026-05-03): accept GPU_IS_LOST.
+        if (status == NV_ERR_GPU_IS_LOST) {
+            NV_PRINTF(LEVEL_ERROR,
+                      "AORUS Lever J-2 (rs_server.c:259): clientFreeResource returned GPU_IS_LOST, gracefully ignoring\n");
+        }
+        NV_ASSERT((status == NV_OK) || (status == NV_ERR_GPU_IN_FULLCHIP_RESET) || (status == NV_ERR_GPU_IS_LOST));
 
         serverResLock_Epilogue(pServer, LOCK_ACCESS_WRITE, pLockInfo, &releaseFlags);
     }
