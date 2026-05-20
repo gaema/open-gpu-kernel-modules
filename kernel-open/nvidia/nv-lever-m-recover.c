@@ -108,7 +108,7 @@ MODULE_PARM_DESC(NVreg_TbEgpuLeverMResetSettleMs,
  *
  * Default-on. Disable via NVreg_TbEgpuUncMaskClearEnable=0 if it causes
  * regressions. Task #106. */
-unsigned int NVreg_TbEgpuUncMaskClearEnable = 1;
+unsigned int NVreg_TbEgpuUncMaskClearEnable = 0;
 module_param(NVreg_TbEgpuUncMaskClearEnable, uint, 0644);
 MODULE_PARM_DESC(NVreg_TbEgpuUncMaskClearEnable,
     "AORUS G3-H: clear GPU AER UncMask at probe to match Windows (1=on default, 0=off)");
