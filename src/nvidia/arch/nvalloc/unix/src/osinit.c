@@ -1293,10 +1293,26 @@ RmInitNvDevice(
     }
 
     // Configure eGPU setting
-    if (RmCheckForExternalGpu(pGpu, pCl))
     {
-        pGpu->setProperty(pGpu, PDB_PROP_GPU_IS_EXTERNAL_GPU, NV_TRUE);
-        nv->is_external_gpu = NV_TRUE;
+        NvU32 forceExternalGpu = 0;
+        NvBool isExternalGpu = NV_FALSE;
+
+        if ((osReadRegistryDword(pGpu, NV_REG_STR_RM_FORCE_EXTERNAL_GPU,
+                                 &forceExternalGpu) == NV_OK) &&
+            (forceExternalGpu != 0))
+        {
+            isExternalGpu = NV_TRUE;
+        }
+        else
+        {
+            isExternalGpu = RmCheckForExternalGpu(pGpu, pCl);
+        }
+
+        if (isExternalGpu)
+        {
+            pGpu->setProperty(pGpu, PDB_PROP_GPU_IS_EXTERNAL_GPU, NV_TRUE);
+            nv->is_external_gpu = NV_TRUE;
+        }
     }
     status->rmStatus = gpumgrStateInitGpu(pGpu);
     if (status->rmStatus != NV_OK)

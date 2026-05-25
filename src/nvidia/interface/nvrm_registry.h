@@ -1013,6 +1013,14 @@
 #define NV_REG_STR_RM_GPU_SURPRISE_REMOVAL_ENABLE            0x00000001
 #define NV_REG_STR_RM_GPU_SURPRISE_REMOVAL_DEFAULT           NV_REG_STR_RM_GPU_SURPRISE_REMOVAL_ENABLE
 
+#define NV_REG_STR_RM_FORCE_EXTERNAL_GPU                "RmForceExternalGpu"
+// Type DWORD
+// Force external GPU mode, bypassing automatic Thunderbolt bridge detection.
+// 0 (default) - use automatic eGPU detection
+// 1           - force GPU to be treated as external
+// Useful for TB4/TB5 enclosures not in the driver's approved bridge list
+// (e.g. ASM4242 + JHL9480 Barlow Ridge path).
+
 #define NV_REG_STR_RM_BLACKLIST_ADDRESSES                "RmBlackListAddresses"
 // Type BINARY:
 // struct

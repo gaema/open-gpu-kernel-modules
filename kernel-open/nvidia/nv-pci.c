@@ -354,6 +354,15 @@ static int nv_resize_pcie_bars(struct pci_dev *pci_dev) {
         return 0;
     }
 
+    if (pci_is_thunderbolt_attached(pci_dev))
+    {
+        nv_printf(NV_DBG_INFO,
+            "NVRM: %04x:%02x:%02x.%x: Thunderbolt-attached, skipping BAR resize\n",
+            NV_PCI_DOMAIN_NUMBER(pci_dev), NV_PCI_BUS_NUMBER(pci_dev),
+            NV_PCI_SLOT_NUMBER(pci_dev), PCI_FUNC(pci_dev->devfn));
+        return 0;
+    }
+
     // Check if BAR1 has PCIe rebar capabilities
     sizes = pci_rebar_get_possible_sizes(pci_dev, NV_GPU_BAR1);
     if (sizes == 0) {
@@ -2089,9 +2098,11 @@ nv_pci_probe
         goto err_zero_dev;
 
     if (nv_resize_pcie_bars(pci_dev)) {
-        nv_printf(NV_DBG_ERRORS,
-            "NVRM: Fatal Error while attempting to resize PCIe BARs.\n");
-        goto err_zero_dev;
+        nv_printf(NV_DBG_WARNINGS,
+            "NVRM: %04x:%02x:%02x.%x: PCIe BAR resize failed (non-fatal); "
+            "continuing with default BAR allocation.\n",
+            NV_PCI_DOMAIN_NUMBER(pci_dev), NV_PCI_BUS_NUMBER(pci_dev),
+            NV_PCI_SLOT_NUMBER(pci_dev), PCI_FUNC(pci_dev->devfn));
     }
 
     nvl->all_mappings_revoked = NV_TRUE;
