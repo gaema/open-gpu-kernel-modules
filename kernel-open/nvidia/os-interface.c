@@ -769,10 +769,18 @@ NvU32 NV_API_CALL os_get_current_process(void)
 
 void NV_API_CALL os_get_current_process_name(char *buf, NvU32 len)
 {
-    task_lock(current);
+    /* Workaround (gaema, 2026-05-30): skip task_lock(current).  On the
+     * x86 dev host (linux-6.18.y-debian + 6.18.30-gaema), current->alloc_lock
+     * is occasionally found in a corrupted state at nvidia_init_module time
+     * (locked byte = 0x14, not the legal 0/1).  Taking the lock spins
+     * forever and deadlocks module load.  Reading current->comm without
+     * the lock is racy but safe: comm is a fixed-size char array updated
+     * with a single atomic-ish store.  Worst case the name is briefly
+     * inconsistent (one prctl() observed mid-update).  No memory safety
+     * implication.  Root cause of the alloc_lock corruption is being
+     * bisected separately (suspected kernel-side struct overflow). */
     strncpy(buf, current->comm, len - 1);
     buf[len - 1] = '\0';
-    task_unlock(current);
 }
 
 NV_STATUS NV_API_CALL os_iommu_sva_bind(void *arg, void **handle, NvU32 *pasid)
