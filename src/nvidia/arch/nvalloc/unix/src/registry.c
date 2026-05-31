@@ -53,6 +53,42 @@ static NvS32 stringCaseCompare(
     return (c1 - c2);
 }
 
+//
+// Registry keys consumed only by the host-side (kernel-open) RM and unknown to
+// the GSP-RM firmware. RmPackageRegistry() forwards every registry entry to
+// GSP-RM; a key the firmware does not recognize makes GSP-RM abort init with
+// NV_ERR_INVALID_REGISTRY_KEY (kgspWaitForRmInitDone, kernel_gsp_gh100.c:1107,
+// NV_ASSERT_OK_OR_RETURN -> fatal). Filter these out of the GSP-forwarded
+// packed table in BOTH regCountEntriesAndSize() and
+// regCopyEntriesToPackedBuffer() (they must stay in agreement, or the
+// first/second-pass sanity check in RmPackageRegistry fails). The keys remain
+// available to host-side osReadRegistryDword(), which reads the unpacked
+// nv_reg_entry_t list, not this packed buffer.
+//
+// gaema 2026-05-31: RmForceExternalGpu (read host-side in osinit.c to set
+// is_external_gpu; falls back to RmCheckForExternalGpu auto-detect when absent)
+// was rejected by the stock 595.71.05 GSP firmware on the TB5-attached GB202
+// eGPU (0000:5a:00.0), aborting GSP-RM init and leaving WPR2 up. The two PCIe
+// 5090s were unaffected because the key was per-device to the eGPU only.
+//
+static NvBool regKeyIsHostOnly(const char *pName)
+{
+    static const char * const hostOnlyKeys[] = {
+        "RmForceExternalGpu",
+    };
+    NvU32 i;
+
+    if (pName == NULL)
+        return NV_FALSE;
+
+    for (i = 0; i < (sizeof(hostOnlyKeys) / sizeof(hostOnlyKeys[0])); i++)
+    {
+        if (stringCaseCompare(pName, hostOnlyKeys[i]) == 0)
+            return NV_TRUE;
+    }
+    return NV_FALSE;
+}
+
 static nv_reg_entry_t *the_registry = NULL;
 
 static nv_reg_entry_t* regCreateNewRegistryKey(
@@ -538,8 +574,12 @@ static void regCountEntriesAndSize(
 
     while ((pRegEntry != NULL) && (pRegEntry->regParmStr != NULL))
     {
-        size += portStringLength(pRegEntry->regParmStr) + 1 + pRegEntry->len;
-        numEntries++;
+        // Skip host-only keys; they are not forwarded to GSP-RM.
+        if (!regKeyIsHostOnly(pRegEntry->regParmStr))
+        {
+            size += portStringLength(pRegEntry->regParmStr) + 1 + pRegEntry->len;
+            numEntries++;
+        }
         pRegEntry = pRegEntry->next;
     }
 
@@ -562,8 +602,20 @@ static NV_STATUS regCopyEntriesToPackedBuffer(
     // Walk the records and copy the data.
     while ((pRegEntry != NULL) && (pRegEntry->regParmStr != NULL))
     {
-        PACKED_REGISTRY_ENTRY *pEntry = &pRegTable->entries[entryIndex];
-        NvU32 slen = portStringLength(pRegEntry->regParmStr) + 1;
+        PACKED_REGISTRY_ENTRY *pEntry;
+        NvU32 slen;
+
+        // Skip host-only keys; they are not forwarded to GSP-RM. Must match
+        // the identical filter in regCountEntriesAndSize() so the entry count
+        // and total size agree with RmPackageRegistry's first pass.
+        if (regKeyIsHostOnly(pRegEntry->regParmStr))
+        {
+            pRegEntry = pRegEntry->next;
+            continue;
+        }
+
+        pEntry = &pRegTable->entries[entryIndex];
+        slen = portStringLength(pRegEntry->regParmStr) + 1;
 
         // Sanity check the data offset and index against counted totals.
         if ((dataOffset + slen + pRegEntry->len > pRegTable->size) ||
