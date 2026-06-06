@@ -27,8 +27,11 @@
  *   - Auto-FLR on detection (requires workqueue + reset orchestration)
  *   - kobject_uevent emission (couples with Phase B3 watchdog daemon)
  *   - sysfs counter exposure (counters live in struct, not yet exposed)
- *   - DPM-aware backoff (this driver is configured with
- *     NVreg_DynamicPowerManagement=0, so probe is always safe)
+ *   - DPM-aware backoff: unneeded now that the kthread is gated to
+ *     Thunderbolt-attached GPUs only (tb_egpu_qwatchdog_init), and the
+ *     watched eGPU is pinned out of D3cold (power/control=on). An internal
+ *     GPU left on RTD3 is never probed. So the probe target is always
+ *     powered without a blanket NVreg_DynamicPowerManagement=0.
  *
  * Sovereignty / layer (per docs/architecture-and-modularity.md):
  *   L1 (NVIDIA fork) — justified because the kthread needs:
@@ -216,6 +219,21 @@ int tb_egpu_qwatchdog_init(nv_linux_state_t *nvl)
         NV_DEV_PRINTF(NV_DBG_INFO, nv,
             "AORUS Lever Q-watchdog: disabled at module load "
             "(NVreg_TbEgpuWatchdogEnable=0); kthread not spawned\n");
+        nvl->qwd = NULL;
+        return 0;
+    }
+
+    /* Only watch Thunderbolt/USB4-attached (external) GPUs. The watchdog
+     * exists to catch the TB-tunnel dead-bus wedge, which an internal GPU
+     * cannot hit; gating here also means an internal GPU left on RTD3 is
+     * never probed by the 5 Hz MMIO heartbeat. Same external-GPU signal the
+     * ReBAR patch (nv-pci.c) keys on. The watched eGPU is separately pinned
+     * out of D3cold (power/control=on), so its heartbeat MMIO stays valid. */
+    if (!nvl->pci_dev || !pci_is_thunderbolt_attached(nvl->pci_dev))
+    {
+        NV_DEV_PRINTF(NV_DBG_INFO, nv,
+            "AORUS Lever Q-watchdog: GPU is not Thunderbolt-attached; "
+            "kthread not spawned (internal GPU)\n");
         nvl->qwd = NULL;
         return 0;
     }
