@@ -1,0 +1,44 @@
+#!/usr/bin/make -f
+# debian/rules for nvidia-kernel-open-dkms-gaema
+#
+# We ship the patched NVIDIA open-gpu-kernel-modules source tree under
+# /usr/src/nvidia-610.43.02-gaema.1/ and let DKMS do the per-kernel
+# build at postinst time. No userspace compilation happens at package
+# build time; the source tree is just staged.
+
+PACKAGE := nvidia-kernel-open-dkms-gaema
+DKMS_PACKAGE_NAME := nvidia
+DKMS_PACKAGE_VERSION := 610.43.02-gaema.1
+SRC_INSTALL_DIR := /usr/src/$(DKMS_PACKAGE_NAME)-$(DKMS_PACKAGE_VERSION)
+
+%:
+	dh $@
+
+# Disable the auto-generated configure / build / test / clean steps --
+# there is nothing to compile at package-build time, and the upstream
+# `make clean` requires a configured kernel build tree which is not
+# something we have at package-build time.
+override_dh_auto_clean:
+override_dh_auto_configure:
+override_dh_auto_build:
+override_dh_auto_test:
+override_dh_auto_install:
+
+# Stage the source tree into the binary package payload at the path
+# DKMS expects.
+override_dh_install:
+	install -d debian/$(PACKAGE)$(SRC_INSTALL_DIR)
+	# Copy everything except debian/ itself and VCS metadata.
+	tar --exclude=./debian \
+	    --exclude=./.git \
+	    --exclude=./.github \
+	    --exclude='./debian/*' \
+	    -cf - . | tar -xf - -C debian/$(PACKAGE)$(SRC_INSTALL_DIR)
+	# Drop in dkms.conf for the staged source tree.
+	install -m 0644 debian/dkms.conf \
+	    debian/$(PACKAGE)$(SRC_INSTALL_DIR)/dkms.conf
+
+# Skip dwz / strip steps -- no compiled artifacts in the binary package.
+override_dh_dwz:
+override_dh_strip:
+override_dh_shlibdeps:

@@ -1,0 +1,258 @@
+nvidia-kernel-open-dkms-gaema (610.43.02-gaema.1-1) unstable; urgency=medium
+
+  * gsp: arm fatal-timeout on the RPC send arm so an init-path GSP wedge on
+    the TB5-tunneled GPU can no longer storm PCIe and sync-flood the AMD
+    host. _kgspRpcSendMessage now calls _kgspHandleFatalTimeout once
+    pRpc->timeoutCount >= gspRpcTimeoutGpuResetThreshold (stall detection on,
+    !bFatalError), mirroring the recv-poll arm. Lever-N/O only gate
+    PDB_PROP_GPU_IS_LOST (runtime), not init. See
+    infra/hosts/ai100-nvrm-rpc-bailout.md section 3.
+
+ -- dxue <dxue@libre-computer>  Sun, 31 May 2026 06:30:00 -0400
+
+nvidia-kernel-open-dkms-gaema (595.71.05-gaema.12-19) unstable; urgency=medium
+
+  * Lever M-recover: log-once latch so a permanently-failing eGPU stops
+    flooding dmesg. A GB202 whose GSP cannot init over TB5 (FMC error 0x926
+    -- no software fix, BLOCKED-EXTERNAL) is re-opened by the nvidia-smi
+    poll every ~6s, and each open re-emitted the WPR2 / skip-rm_init ERROR
+    lines forever. Add consecutive_fail / log_quiesced to the per-device
+    state + tb_egpu_lever_m_{log_quiesced,note_init_result}(); after
+    TB_EGPU_LEVER_M_QUIESCE_AFTER (3) consecutive failed inits, emit one
+    summary line and silence the repeated per-attempt diagnostics (and skip
+    SBR). A successful init clears the latch (recovered device logs again).
+  * Allocate the per-device latch state even when
+    NVreg_TbEgpuLeverMRecoverEnable=0, so log suppression works independent
+    of the SBR recovery action (INIT_WORK kept for safe teardown; no sysfs).
+  * nv.c: count init failures + gate the early-bail "WPR2 stuck" print on
+    the latch.
+
+ -- dxue <dxue@libre-computer>  Sun, 31 May 2026 00:00:00 -0400
+
+nvidia-kernel-open-dkms-gaema (595.71.05-gaema.12-18) unstable; urgency=medium
+
+  * Lever M-recover: dead-bus guard on the WPR2-stuck check. When the TB5
+    eGPU drops off the bus (link down, LnkSta=0xffff), the BAR0 MMIO read of
+    WPR2_ADDR_HI returns poison 0xffffffff; masked (0xfffffff0) that looked
+    "WPR2 stuck", so Commit 3 fired pci_reset_bus() in an endless loop on a
+    GPU whose link is down -- 66+ SBRs per boot flooding dmesg (observed on
+    0000:5a:00.0, 2026-05-31). A genuine WPR2_ADDR_HI is a VRAM page address,
+    never all-ones. Treat wpr2_raw==0xffffffff as GPU-lost (not WPR2-stuck)
+    in both tb_egpu_lever_m_check_wpr2_at_probe() and the post-rmInit-FAIL
+    trigger: skip SBR, log once, let the normal probe-fail path run. SBR
+    cannot revive a down link anyway.
+
+ -- dxue <dxue@libre-computer>  Sun, 31 May 2026 00:00:00 -0400
+
+nvidia-kernel-open-dkms-gaema (595.71.05-gaema.12-17) unstable; urgency=medium
+
+  * registry.c: filter host-only registry keys out of the GSP-forwarded
+    packed table.  RmPackageRegistry() forwards every NVreg_RegistryDwords /
+    NVreg_RegistryDwordsPerDevice entry to GSP-RM verbatim; the stock
+    595.71.05 GSP firmware rejects RmForceExternalGpu with
+    NV_ERR_INVALID_REGISTRY_KEY at kgspWaitForRmInitDone
+    (kernel_gsp_gh100.c:1107, NV_ASSERT_OK_OR_RETURN -> fatal), aborting
+    GSP-RM init on the TB5 eGPU (per-device key, GPU2 only) and leaving WPR2
+    up.  Add regKeyIsHostOnly() + skip those keys in both
+    regCountEntriesAndSize() and regCopyEntriesToPackedBuffer() (kept in
+    sync so the first/second-pass size check holds).  RmForceExternalGpu is
+    host-side-only (osinit.c sets is_external_gpu) so it stays available to
+    osReadRegistryDword while no longer breaking GSP init.
+
+ -- dxue <dxue@libre-computer>  Sun, 31 May 2026 00:00:00 -0400
+
+nvidia-kernel-open-dkms-gaema (595.71.05-gaema.12-16) unstable; urgency=medium
+
+  * Add NVreg_TbEgpuLeverMDiagVerbose module parameter (default 0).
+    Silences the verbose per-site [DIAG]/[DIAG-AER]/[CLOSE] diagnostic
+    dumps from tb_egpu_lever_m_diag_dump(), _diag_dump_pdev(), and the
+    UVM close-path helper.  Recovery action logs (WPR2 stuck, SBR
+    attempt, success/fail) are not gated.  Pre-fix dmesg had ~650 spam
+    lines per session.  Set Verbose=1 to re-enable for debugging.
+
+ -- dxue <dxue@libre-computer>  Sat, 30 May 2026 00:00:00 -0400
+
+nvidia-kernel-open-dkms-gaema (595.71.05-gaema.12-15) unstable; urgency=medium
+
+  * Skip task_lock(current) in os_get_current_process_name.  Boot-time
+    deadlock root cause was found: current->alloc_lock byte is corrupted
+    (locked=0x14, not 0 or 1) before nvidia_init_module runs, on the x86
+    dev host.  Cause is kernel-side (under bisect); workaround is to read
+    current->comm without the lock — racy but safe (comm is fixed-size).
+    This unblocks boot regardless of which kernel patch corrupts the lock.
+
+ -- dxue <dxue@libre-computer>  Sat, 30 May 2026 00:00:00 -0400
+
+nvidia-kernel-open-dkms-gaema (595.71.05-gaema.12-14) unstable; urgency=medium
+
+  * Make WPR2 probe-time detection unconditional (not gated on
+    NVreg_TbEgpuLeverMRecoverEnable).  ROOT CAUSE of every 30-gaema boot
+    hang: modprobe.d had Enable=0, so tb_egpu_lever_m_check_wpr2_at_probe
+    returned false (skip), the WPR2-stuck GPU entered the RM device list,
+    and sysConstruct_IMPL hit a spinlock deadlock in
+    os_get_current_process_name.  Detection must be unconditional because
+    the deadlock is fatal regardless of whether recovery is enabled.
+    Only the SBR recovery action is now gated on Enable.
+
+ -- dxue <dxue@libre-computer>  Sun, 25 May 2026 00:00:00 -0400
+
+nvidia-kernel-open-dkms-gaema (595.71.05-gaema.12-13) unstable; urgency=medium
+
+  * Reject WPR2-stuck GPU at nv_pci_probe (not just nv_start_device).
+    The RM system constructor (sysConstruct_IMPL) touches all probed GPUs
+    during nvidia_init_module — before per-GPU nv_start_device runs.  With
+    a WPR2-stuck GPU, sysConstruct hits a spinlock deadlock in
+    os_get_current_process_name (task_lock on modprobe's task_struct),
+    causing a soft lockup and system hang.  Rejecting at probe prevents the
+    GPU from entering the RM's device list entirely.
+
+ -- dxue <dxue@libre-computer>  Sun, 25 May 2026 00:00:00 -0400
+
+nvidia-kernel-open-dkms-gaema (595.71.05-gaema.12-12) unstable; urgency=medium
+
+  * Lever M-recover Commit 3: probe-time SBR to clear WPR2-stuck.  When
+    WPR2 is detected as locked at probe (Commit 2 detection), issue
+    pci_reset_bus() on the upstream bridge BEFORE rm_init_adapter runs.
+    If SBR clears WPR2, probe continues normally and GSP boot can succeed
+    without a full power cycle.  If SBR fails or WPR2 remains stuck,
+    probe continues to the existing fast-bail path (-11).  Eliminates the
+    need for the external aorus-egpu-wpr2-recovery.service L4 helper.
+
+ -- dxue <dxue@libre-computer>  Sun, 25 May 2026 00:00:00 -0400
+
+nvidia-kernel-open-dkms-gaema (595.71.05-gaema.12-11) unstable; urgency=medium
+
+  * Early WPR2-stuck bail-out in nv_start_device: if GSP WPR2 register is
+    locked from a previous boot, return -EIO immediately instead of calling
+    rm_init_adapter (which blocks 30s for the GSP timeout).  Fixes hang
+    when nvidia-drm probes a WPR2-stuck TB5 eGPU from the pciehp IRQ
+    thread context — the 30s block held pciehp's reset_lock, deadlocking
+    the entire PCI subsystem.
+
+ -- dxue <dxue@libre-computer>  Sun, 25 May 2026 00:00:00 -0400
+
+nvidia-kernel-open-dkms-gaema (595.71.05-gaema.12-10) unstable; urgency=medium
+
+  * RmForceExternalGpu registry key (based on upstream PR #984): bypass
+    automatic TB3 bridge detection for TB4/TB5 enclosures (ASM4242 +
+    JHL9480) not in the approved bridge list.  Use via modprobe.d:
+    NVreg_RegistryDwords="RmForceExternalGpu=1"
+  * ReBAR resize non-fatal on Thunderbolt (based on upstream PR #1109):
+    skip BAR resize entirely on pci_is_thunderbolt_attached() devices
+    (TB hotplug bridges have constrained MMIO windows), and downgrade
+    any remaining resize failure from fatal to warning.
+
+ -- dxue <dxue@libre-computer>  Sun, 25 May 2026 00:00:00 -0400
+
+nvidia-kernel-open-dkms-gaema (595.71.05-gaema.12-9) unstable; urgency=medium
+
+  * Demote AORUS close-path diag from NV_DBG_ERRORS/pr_info to
+    NV_DBG_INFO for non-last-close events.  nvidia-powerd polls GPUs
+    repeatedly, producing ~5000 diag lines in 12 minutes of uptime.
+    LAST-CLOSE still prints at error level with full state dump.
+
+ -- dxue <dxue@libre-computer>  Sun, 25 May 2026 00:00:00 -0400
+
+nvidia-kernel-open-dkms-gaema (595.71.05-gaema.12-8) unstable; urgency=medium
+
+  * Fix -7 boot crash: os_kthread_should_stop must guard with PF_KTHREAD
+    before calling kthread_should_stop().  Without the guard, userspace
+    processes (nvidia-powerd) calling into the kernel trigger WARN_ON in
+    to_kthread() and read garbage from current->set_child_tid.
+  * Revert Q-passive gpuSetDisconnectedProperties propagation.  Calling
+    gpuSetDisconnectedProperties from osDevReadReg032 crashes during early
+    init when RM work-queue infrastructure is not yet set up.
+
+ -- dxue <dxue@libre-computer>  Sun, 25 May 2026 00:00:00 -0400
+
+nvidia-kernel-open-dkms-gaema (595.71.05-gaema.12-7) unstable; urgency=medium
+
+  * kthread_should_stop in _kgspRpcRecvPoll: add osKthreadShouldStop()
+    abstraction (os_kthread_should_stop wrapping kthread_should_stop) and
+    check it alongside osFatalSignalPending() so the GSP RPC poll loop
+    exits promptly when the owning kthread is being stopped.
+  * Q-passive propagation fix: in osDevReadReg032, when Q-watchdog has set
+    the OS PCIe disconnected flag but RM GPU_IS_LOST is not yet set, call
+    gpuSetDisconnectedProperties() so _kgspRpcSanityCheck returns
+    NV_ERR_GPU_IS_LOST and breaks the poll.  Fixes the "never alive" GPU
+    scenario (DLLLA=0 from probe; nvp->pmc_boot_0 saved as 0xffffffff so
+    Q-active's != check never fired; 30s poll timeout on every open).
+
+ -- dxue <dxue@libre-computer>  Sun, 25 May 2026 00:00:00 -0400
+
+nvidia-kernel-open-dkms-gaema (595.71.05-gaema.12-6) unstable; urgency=medium
+
+  * Fix NV_VERSION_STRING mismatch (Patch 0026 v2): the -5 Makefile-only fix
+    was ineffective because nvUnixVersion.h unconditionally redefines
+    NV_VERSION_STRING after the compiler processes -D flags.  The header's
+    #define clobbers the command-line override.  Fix: add #ifndef guard to
+    nvUnixVersion.h so the -DNV_VERSION_STRING from src/nvidia-modeset/Makefile
+    (and kernel-open/Kbuild) takes precedence.  Without this, nvidia-drm sends
+    "595.71.05-gaema.12" but nvKmsKapiGetFunctionsTableInternal (compiled via
+    src/nvidia-modeset/) compares against the header's hardcoded "595.71.05"
+    and returns NV_FALSE, breaking probe for TB5-hotplugged RTX 5090.
+
+ -- gaema-engine <noreply@gaema.invalid>  Sat, 24 May 2026 00:00:00 +0000
+
+nvidia-kernel-open-dkms-gaema (595.71.05-gaema.12-5) unstable; urgency=medium
+
+  * Fix NV_VERSION_STRING mismatch (Patch 0026): nvKmsKapiGetFunctionsTableInternal
+    in src/nvidia-modeset/kapi/src/nvkms-kapi.c was compiled without the gaema
+    suffix because src/nvidia-modeset/Makefile lacked the -DNV_VERSION_STRING
+    override that Patch 0025 added to kernel-open/Kbuild.  At runtime nvidia-drm
+    sent "595.71.05-gaema.12" to nvKmsKapiGetFunctionsTable; modeset compared
+    against "595.71.05" -> mismatch -> probe failed on TB5-hotplugged RTX 5090.
+
+ -- gaema-engine <noreply@gaema.invalid>  Sat, 24 May 2026 00:00:00 +0000
+
+nvidia-kernel-open-dkms-gaema (595.71.05-gaema.12-4) unstable; urgency=medium
+
+  * Make GSP firmware RPC poll interruptible: add osFatalSignalPending()
+    OS abstraction (wraps Linux fatal_signal_pending()) and check it in
+    _kgspRpcRecvPoll before every osSchedule() yield.  When GSP stops
+    responding (RTX 5090 hw bug), the polling process now receives SIGKILL/
+    SIGTERM instead of entering D-state permanently.  Return NV_ERR_SIGNAL_PENDING
+    so callers propagate the error cleanly to userspace.  The existing
+    gpuCheckTimeout() 30-second hard cap fires for processes that don't hold
+    a fatal signal but hit the GSP stall limit.
+
+ -- gaema-engine <noreply@gaema.invalid>  Wed, 21 May 2026 00:00:00 +0000
+
+nvidia-kernel-open-dkms-gaema (595.71.05-gaema.12-3) unstable; urgency=medium
+
+  * Fix GSP firmware load path: route NV_FIRMWARE_FOR_NAME() through a new
+    NV_FIRMWARE_VERSION_STRING that ccflags-y sets to NVIDIA_NVID_VERSION
+    (unsuffixed, e.g. 595.71.05) instead of NV_VERSION_STRING (which carries
+    the gaema.12 mark). The driver now resolves /lib/firmware/nvidia/595.71.05/
+    where firmware-nvidia-gsp actually installs the .bin files, so
+    RmFetchGspRmImages no longer fails with "No firmware image found".
+    modinfo / module version stamp keeps the gaema.12 suffix.
+
+ -- gaema-engine <noreply@gaema.invalid>  Wed, 20 May 2026 06:00:00 +0000
+
+nvidia-kernel-open-dkms-gaema (595.71.05-gaema.12-2) unstable; urgency=medium
+
+  * Fix Provides: nvidia-kernel-open-dkms version to (= 595.71.05-1)
+    so the package satisfies stock nvidia-driver's exact-version Depends.
+    The previous Provides (= 595.71.05-gaema.12-1) was rejected by dpkg
+    because nvidia-driver = 595.71.05-1 demands the matching version on
+    its alternative.
+
+ -- gaema-engine <noreply@gaema.invalid>  Wed, 20 May 2026 00:00:00 +0000
+
+nvidia-kernel-open-dkms-gaema (595.71.05-gaema.12-1) unstable; urgency=medium
+
+  * Initial gaema-engine build of NVIDIA open-gpu-kernel-modules 595.71.05.
+  * Imports the apnex/aorus-5090-egpu 30-patch series (Lever M-recover,
+    Lever O/P/Q telemetry + watchdog, AER err_handlers surface, UVM
+    close-path DIAG) on top of upstream tag 595.71.05.
+  * Flips NVreg_TbEgpuUncMaskClearEnable default from 1 to 0; the
+    Windows-AER-clear code path is compiled in (anchors preserved for
+    later patches) but never reached at runtime unless re-enabled via
+    `modprobe nvidia NVreg_TbEgpuUncMaskClearEnable=1`.
+  * Marks the build as `595.71.05-gaema.12` (modinfo + DKMS module
+    version) so it is unambiguous in fleet inventory.
+  * Conflicts/Replaces stock `nvidia-kernel-open-dkms` to prevent a
+    later `apt upgrade` from clobbering the patched source.
+
+ -- gaema-engine <noreply@gaema.invalid>  Tue, 19 May 2026 00:00:00 +0000

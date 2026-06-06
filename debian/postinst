@@ -1,0 +1,41 @@
+#!/bin/sh
+# postinst for nvidia-kernel-open-dkms-gaema
+#
+# Registers the staged /usr/src/nvidia-595.71.05-gaema.12 tree with
+# DKMS and builds + installs modules for every currently-installed
+# kernel that has matching headers.
+
+set -e
+
+DKMS_PACKAGE_NAME="nvidia"
+DKMS_PACKAGE_VERSION="595.71.05-gaema.12"
+DKMS_TREE="${DKMS_PACKAGE_NAME}/${DKMS_PACKAGE_VERSION}"
+
+case "$1" in
+    configure)
+        # Idempotent: --force lets us re-add over a stale state without
+        # erroring out.
+        if dkms status "$DKMS_TREE" 2>/dev/null | grep -q "$DKMS_PACKAGE_VERSION"; then
+            echo "DKMS: $DKMS_TREE already registered; refreshing."
+            dkms remove "$DKMS_TREE" --all || true
+        fi
+        dkms add --force "$DKMS_TREE"
+        # Build + install for every kernel that has headers.
+        for kver in $(ls /lib/modules/); do
+            if [ -d "/lib/modules/${kver}/build" ]; then
+                dkms install --force "$DKMS_TREE" -k "$kver" || \
+                    echo "DKMS: install failed for kernel $kver -- continuing."
+            fi
+        done
+        ;;
+    abort-upgrade|abort-remove|abort-deconfigure)
+        ;;
+    *)
+        echo "postinst called with unknown argument \`$1'" >&2
+        exit 1
+        ;;
+esac
+
+#DEBHELPER#
+
+exit 0

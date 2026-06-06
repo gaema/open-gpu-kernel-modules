@@ -1,0 +1,25 @@
+#!/bin/sh
+# prerm for nvidia-kernel-open-dkms-gaema
+set -e
+
+DKMS_PACKAGE_NAME="nvidia"
+DKMS_PACKAGE_VERSION="595.71.05-gaema.12"
+DKMS_TREE="${DKMS_PACKAGE_NAME}/${DKMS_PACKAGE_VERSION}"
+
+case "$1" in
+    remove|upgrade|deconfigure)
+        if dkms status "$DKMS_TREE" 2>/dev/null | grep -q "$DKMS_PACKAGE_VERSION"; then
+            dkms remove "$DKMS_TREE" --all || true
+        fi
+        ;;
+    failed-upgrade)
+        ;;
+    *)
+        echo "prerm called with unknown argument \`$1'" >&2
+        exit 1
+        ;;
+esac
+
+#DEBHELPER#
+
+exit 0

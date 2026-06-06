@@ -1,0 +1,22 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: open-gpu-kernel-modules
+Upstream-Contact: NVIDIA Corporation
+Source: https://github.com/NVIDIA/open-gpu-kernel-modules
+
+Files: *
+Copyright: 2008-2024 NVIDIA Corporation
+License: MIT or GPL-2
+ The NVIDIA open kernel modules are dual-licensed under the MIT and
+ GPL-2 licenses. See the COPYING file in the source tree for the full
+ license text.
+
+Files: kernel-open/nvidia/nv-lever-m-recover.c
+       kernel-open/nvidia/nv-pci-error.* (where modified)
+Copyright: 2026 apnex (aorus-5090-egpu patch series)
+License: MIT or GPL-2
+ Same dual-license terms as the upstream tree.
+
+Files: debian/*
+Copyright: 2026 gaema-engine
+License: MIT or GPL-2
+ Same dual-license terms as the upstream tree.
