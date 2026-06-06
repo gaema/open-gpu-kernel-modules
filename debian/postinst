@@ -1,14 +1,14 @@
 #!/bin/sh
 # postinst for nvidia-kernel-open-dkms-gaema
 #
-# Registers the staged /usr/src/nvidia-595.71.05-gaema.12 tree with
+# Registers the staged /usr/src/nvidia-610.43.02-gaema.1 tree with
 # DKMS and builds + installs modules for every currently-installed
 # kernel that has matching headers.
 
 set -e
 
 DKMS_PACKAGE_NAME="nvidia"
-DKMS_PACKAGE_VERSION="595.71.05-gaema.12"
+DKMS_PACKAGE_VERSION="610.43.02-gaema.1"
 DKMS_TREE="${DKMS_PACKAGE_NAME}/${DKMS_PACKAGE_VERSION}"
 
 case "$1" in
