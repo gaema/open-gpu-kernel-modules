@@ -232,6 +232,15 @@ int tb_egpu_qwatchdog_init(nv_linux_state_t *nvl)
     atomic_set(&qwd->cycles, 0);
     atomic_set(&qwd->detections, 0);
 
+    /* Publish nvl->qwd BEFORE kthread_run. kthread_run creates AND wakes
+     * the thread, which may run on another CPU before kthread_run returns;
+     * the thread reads `qwd = nvl->qwd` at entry, so assigning after the
+     * spawn left a window where it dereferenced a NULL nvl->qwd
+     * (atomic_inc(&qwd->cycles)). cycles/detections are already initialized
+     * above and the thread never reads qwd->thread, so publishing here is
+     * safe. On kthread_run failure, unpublish before freeing. */
+    nvl->qwd = qwd;
+
     qwd->thread = kthread_run(tb_egpu_qwatchdog_thread, nvl,
                               "aorus-qwd-%02x%02x",
                               nv->pci_info.bus, nv->pci_info.slot);
@@ -241,12 +250,10 @@ int tb_egpu_qwatchdog_init(nv_linux_state_t *nvl)
         NV_DEV_PRINTF(NV_DBG_ERRORS, nv,
             "AORUS Lever Q-watchdog: kthread_run failed: %d; "
             "continuing without watchdog\n", err);
-        kfree(qwd);
         nvl->qwd = NULL;
+        kfree(qwd);
         return err;
     }
-
-    nvl->qwd = qwd;
 
     /* Tier 2: register sysfs counters. Failure is non-fatal — kthread
      * still runs, just without userspace-visible counters. */
